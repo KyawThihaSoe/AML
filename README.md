@@ -429,78 +429,227 @@ Trigger Filter:
 
 Trigger Filter သည် Trigger Event ကို Rule အတွက် သက်ဆိုင်/မသက်ဆိုင် စစ်ဆေးရန် အသုံးပြုသည်။ Trigger Filter သည် Condition Tab ရှိ Business Condition များနှင့် မတူညီပါ။
 
+
 #### 4.1.1 Trigger Object Metadata
 
-Trigger Object များကို AML Database အတွင်းရှိ Approved Table/View များမှ Metadata Catalog ဖြင့် စီမံရမည်။ ၎င်းတို့တွင် AML မူရင်း Table များနှင့် CSV Import/Mapping UI မှ ဖန်တီးထားသော Managed Table များ ပါဝင်နိုင်သည်။
+**Trigger Object Metadata** ဆိုသည်မှာ AML Rule Engine မှာ Trigger အဖြစ် အသုံးပြုမည့် Database Table/View များ၏ အချက်အလက်များကို စနစ်တကျ မှတ်တမ်းတင်ထားခြင်းဖြစ်သည်။
 
-Metadata Catalog တွင် အနည်းဆုံး အောက်ပါအချက်များ ပါဝင်ရမည်။
+ဥပမာ AML Database ထဲတွင် အောက်ပါ Table များ ရှိသည်ဆိုပါစို့။
 
-- Logical Object Name
-- Physical Table/View Mapping
-- Database Schema
-- Evaluation Level Compatibility
-- Primary Key Definition
-- Supported Change Operations
-- Allowed Columns
-- Column Data Types
-- Sensitive/Masked Field Indicator
-- Real-Time Capture Enabled Flag
+| Database Table | သိမ်းဆည်းထားသော Data |
+|---|---|
+| Accounts | Customer Account အချက်အလက် |
+| Transactions | ငွေလွှဲမှုနှင့် ငွေပေးချေမှု အချက်အလက် |
+| Customers | Customer အချက်အလက် |
 
-**Security Boundary**
+Rule Builder မှာ User က `Accounts` ကို Trigger Object အဖြစ် ရွေးချယ်လိုက်ပါက System သည် ထို Table ၏ Primary Key၊ Column များ၊ Data Type များနှင့် Support လုပ်နိုင်သော Operations များကို သိရှိထားရန် လိုအပ်သည်။
 
-- Mapping UI မှ ဖန်တီးသည့် Table များသည် AML Database အတွင်းရှိ Managed Schema/Namespace အောက်တွင်သာ ရှိရမည်။
-- User သည် Database Connection အသစ် သို့မဟုတ် External Database Connection ကို တိုက်ရိုက် သတ်မှတ်ခွင့်မရှိပါ။
-- User သည် Arbitrary SQL/DDL ကို တိုက်ရိုက် Execute လုပ်ခွင့်မရှိပါ။
-- Table ဖန်တီးခြင်းကို Structured Schema Definition မှ Server-side Table Provisioner ကသာ ဆောင်ရွက်ရမည်။
-- Metadata Catalog တွင် Registered/Approved ဖြစ်သော AML Database Table/View များကိုသာ Rule တွင် ရွေးချယ်နိုင်ရမည်။
-- Runtime Data Access သည် Metadata Whitelist နှင့် Parameterized Query ကိုသာ အသုံးပြုရမည်။
+ထို့ကြောင့် Database Table များကို Rule Builder မှ တိုက်ရိုက် ရွေးချယ်စေခြင်းမပြုဘဲ **Metadata Catalog** မှတစ်ဆင့် စီမံခန့်ခွဲရမည်။
 
-**Data Object Provisioning Strategy (Hybrid Model)**
+Metadata Catalog ဆိုသည်မှာ AML Rule Engine က အသုံးပြုခွင့်ရှိသော Database Table/View များနှင့် ၎င်းတို့၏ ဖွဲ့စည်းပုံ၊ အသုံးပြုခွင့်နှင့် သက်ဆိုင်ရာ Configuration များကို မှတ်တမ်းတင်ထားသော စာရင်းဖြစ်သည်။
 
-ACE AML Rule Engine တွင် အသုံးပြုမည့် Database Object များကို အမျိုးအစားသုံးမျိုးခွဲ၍ စီမံရမည်။ Table အားလုံးကို UI မှ Dynamic ဖန်တီးခြင်းမဟုတ်ဘဲ Core/System Table များကို ကြိုတင်တည်ဆောက်ထားပြီး လိုအပ်သည့် Imported Data Table များကိုသာ ထိန်းချုပ်ထားသောနည်းလမ်းဖြင့် Dynamic Provisioning ပြုလုပ်ရမည်။
+Metadata Catalog ထဲတွင် အနည်းဆုံး အောက်ပါအချက်များ ပါဝင်ရမည်။
 
-| Object Category | Provisioning Strategy | Ownership / Control | Rule Builder Availability |
-|---|---|---|---|
-| AML Core Tables | Database Migration သို့မဟုတ် သတ်မှတ်ထားသော Deployment Process ဖြင့် ကြိုတင်တည်ဆောက်ရန် | သက်ဆိုင်ရာ AML Data Module က Schema နှင့် Business Data ကို ပိုင်ဆိုင်ထိန်းချုပ်ရန် | Metadata Catalog တွင် Register/Approve ပြီးမှ ရွေးချယ်နိုင်ရန် |
-| Metadata Catalog/System Tables | Application Deployment/Migration အတွင်း ကြိုတင်တည်ဆောက်ရန်။ UI မှ ဖန်တီး/ဖျက်ခွင့်မပြုရန် | Rule Engine က Metadata နှင့် Approval State ကို ပိုင်ဆိုင်ထိန်းချုပ်ရန် | Rule Builder က Catalog API မှတစ်ဆင့်သာ ဖတ်ရှုအသုံးပြုရန် |
-| Managed Data Tables | Data Import/Mapping UI မှ Structured Schema Definition ပေးပို့ပြီး Server-side Table Provisioner ဖြင့် Dynamic ဖန်တီးရန် | AML System ၏ သတ်မှတ်ထားသော Managed Schema အောက်တွင် Data Import Boundary က စီမံရန် | Provisioning၊ Metadata Registration နှင့် Approval ပြီးမှ ရွေးချယ်နိုင်ရန် |
+| Metadata Field | ရှင်းလင်းချက် | ဥပမာ |
+|---|---|---|
+| Logical Object Name | Rule Builder UI မှာ User ကို ပြသမည့် Table/View အမည် | Accounts |
+| Physical Table/View Mapping | Database ထဲရှိ တကယ့် Table/View အမည် | `aml_core.accounts` |
+| Database Schema | ထို Table ရှိနေသော Database Schema အမည် | `aml_core` |
+| Evaluation Level Compatibility | ထို Table ကို Account Level သို့မဟုတ် Transaction Level မှာ အသုံးပြုနိုင်ခြင်း | Account Level |
+| Primary Key Definition | Record တစ်ခုချင်းစီကို ခွဲခြားသတ်မှတ်နိုင်သော Primary Key | AccountId |
+| Supported Change Operations | ထို Table အတွက် Support လုပ်ထားသော Data Change Operations | INSERT, UPDATE, DELETE |
+| Allowed Columns | Rule Builder မှာ အသုံးပြုခွင့်ပေးထားသော Column များ | AccountId, Status, Balance |
+| Column Data Types | Column တစ်ခုချင်းစီ၏ Data Type | VARCHAR, DECIMAL, DATE |
+| Sensitive/Masked Field Indicator | အရေးကြီးသော Data ဖြစ်ခြင်း သို့မဟုတ် ဖုံးကွယ်အသုံးပြုရန် လိုအပ်ခြင်းကို သတ်မှတ်ခြင်း | CustomerNRC = Sensitive |
+| Real-Time Capture Enabled Flag | ထို Table ၏ Data ပြောင်းလဲမှုကို Real-Time စောင့်ကြည့်နိုင်ခြင်း ရှိ/မရှိ | Enabled / Disabled |
 
-**Managed Data Table Registration Lifecycle**
+**ဥပမာ - Metadata Catalog ထဲတွင် Accounts Table ကို မှတ်တမ်းတင်ထားပုံ**
 
-```mermaid
-flowchart LR
-    A[Mapping UI Schema Definition] --> B[Schema Validation]
-    B --> C[Managed Table Provisioner]
-    C --> D[(AML Managed Schema)]
-    D --> E[Metadata Registration]
-    E --> F[Metadata Validation and Approval]
-    F --> G[Approved Metadata Catalog]
-    G --> H[Rule Builder Availability]
+```text
+Logical Object Name       : Accounts
+Physical Table Name       : aml_core.accounts
+Database Schema           : aml_core
+Evaluation Level          : Account
+Primary Key               : AccountId
+Supported Operations      : INSERT, UPDATE, DELETE
+Allowed Columns           : AccountId, CustomerId, Status, Balance
+Column Data Types         : VARCHAR, VARCHAR, VARCHAR, DECIMAL
+Sensitive Field           : CustomerId
+Real-Time Capture         : Enabled
+Approval Status           : Approved
 ```
 
-#### Diagram Component ရှင်းလင်းချက်
+ဤအချက်အလက်များကို အသုံးပြုပြီး Rule Builder သည် User ရွေးချယ်ထားသော Trigger Object အတွက် သက်ဆိုင်ရာ Operations နှင့် Columns များကိုသာ ပြသပေးရမည်။
 
-| Component / Step | ဘာအတွက် အသုံးပြုသလဲ |
-|---|---|
-| Mapping UI Schema Definition | User က Managed Table အတွက် Table Name၊ Column၊ Data Type၊ Primary Key စသည့် Structured Schema ကို သတ်မှတ်ပေးသည်။ |
-| Schema Validation | Schema Name၊ Column Name၊ Data Type၊ Length၊ Key နှင့် Policy ကန့်သတ်ချက်များကို စစ်ဆေးသည်။ |
-| Managed Table Provisioner | Validation အောင်မြင်သော Schema အပေါ်မူတည်၍ Server-side မှသာ DDL ထုတ်လုပ်ပြီး Table ဖန်တီးသည်။ |
-| AML Managed Schema | Dynamic ဖန်တီးခွင့်ပြုထားသော Managed Table များကို သီးခြား Namespace အတွင်း သိမ်းဆည်းသည့် Database Schema ဖြစ်သည်။ |
-| Metadata Registration | Provision လုပ်ထားသော Table နှင့် Column များ၏ Metadata ကို Catalog ထဲသို့ Register လုပ်သည်။ |
-| Metadata Validation and Approval | Primary Key၊ Evaluation Level၊ Relationship၊ Allowed Column နှင့် Runtime အသုံးပြုနိုင်မှုတို့ကို စစ်ဆေးအတည်ပြုသည်။ |
-| Approved Metadata Catalog | Approval ပြီးသော Object Metadata များကို Rule Engine က အသုံးပြုနိုင်ရန် ထိန်းသိမ်းသည်။ |
-| Rule Builder Availability | Approved Object များကိုသာ Trigger Object နှင့် Condition Field ရွေးချယ်မှုတွင် ပြသသည်။ |
+---
 
-**Flow အဓိပ္ပာယ်:** Mapping UI မှ Schema သတ်မှတ်ခြင်းသည် Table ကို တိုက်ရိုက်ဖန်တီးခွင့်မဟုတ်ပါ။ Server-side Provisioner က Validation ပြီးမှ Table ဖန်တီးပြီး Metadata Registration/Approval ပြီးမှ Rule Builder တွင် အသုံးပြုခွင့်ပေးသည်။
+**A. Database Table များကို အသုံးပြုခွင့် စီမံခြင်း (Security Boundary)**
 
+AML Rule Engine မှာ အသုံးပြုမည့် Database Table များကို User က မိမိစိတ်ကြိုက် ဖန်တီးခြင်း၊ ပြင်ဆင်ခြင်း သို့မဟုတ် External Database များသို့ တိုက်ရိုက်ချိတ်ဆက်ခြင်း မပြုလုပ်နိုင်စေရန် ကန့်သတ်ထားရမည်။
 
-- Metadata Catalog ၏ System Tables များသည် Predefined Tables ဖြစ်ပြီး Mapping UI မှတစ်ဆင့် Dynamic ဖန်တီးခြင်းမပြုရပါ။
-- AML Core Table အသစ် သို့မဟုတ် Schema ပြောင်းလဲမှုများကို သက်ဆိုင်ရာ Database Migration/Deployment Governance ဖြင့်သာ ဆောင်ရွက်ရမည်။
-- Managed Data Table များကိုသာ Mapping UI မှ Dynamic ဖန်တီးခွင့်ပြုရမည်။
-- Provisioning အောင်မြင်ခြင်းသည် Rule Builder တွင် ချက်ချင်းအသုံးပြုခွင့်ရခြင်း မဟုတ်ပါ။ Metadata Registration၊ Schema Validation နှင့် Approval ပြီးမှ Rule-Available ဖြစ်ရမည်။
-- Provisioning သို့မဟုတ် Registration မအောင်မြင်ပါက Partial Table/Metadata များ မကျန်ရှိစေရန် Compensating Cleanup သို့မဟုတ် Retry-safe Recovery ကို ပံ့ပိုးရမည်။
-- Approved Object ၏ Physical Table/Column Mapping၊ Schema Version နှင့် Metadata Version ကို Rule Artifact နှင့် Compatibility စစ်ဆေးနိုင်ရန် ထိန်းသိမ်းရမည်။
-- အသုံးပြုနေသော Published Rule များကို ထိခိုက်စေနိုင်သည့် Table/Column Drop၊ Rename သို့မဟုတ် Data Type Change များကို Impact Analysis နှင့် Controlled Migration မရှိဘဲ ခွင့်မပြုရပါ။
+အောက်ပါ Security Rules များကို လိုက်နာရမည်။
+
+1. CSV Import/Mapping UI မှ ဖန်တီးမည့် Table များကို AML Database အတွင်းရှိ သတ်မှတ်ထားသော `Managed Schema` အောက်တွင်သာ ဖန်တီးခွင့်ပြုရမည်။
+
+2. User သည် မိမိစိတ်ကြိုက် Database Connection အသစ် သို့မဟုတ် External Database Connection ကို တိုက်ရိုက် သတ်မှတ်ခွင့်မရှိရပါ။
+
+3. User သည် Arbitrary SQL/DDL ကို တိုက်ရိုက် Execute လုပ်ခွင့်မရှိရပါ။ DDL ဆိုသည်မှာ Database Table ဖန်တီးခြင်း၊ ပြင်ဆင်ခြင်းနှင့် ဖျက်ခြင်းတို့အတွက် အသုံးပြုသော SQL Command များကို ဆိုလိုသည်။
+
+4. Table ဖန်တီးခြင်းကို User က SQL ရေးသားစေခြင်းမဟုတ်ဘဲ UI မှ ပေးပို့သော Structured Schema Definition ကို အခြေခံ၍ Server-side Table Provisioner ကသာ ဆောင်ရွက်ရမည်။
+
+5. Rule Builder မှာ Metadata Catalog ထဲသို့ Register လုပ်ပြီး Validation နှင့် Approval အောင်မြင်ထားသော AML Database Table/View များကိုသာ ရွေးချယ်ခွင့်ပြုရမည်။
+
+6. Runtime Data Access ပြုလုပ်ရာတွင် Metadata Catalog မှ ခွင့်ပြုထားသော Table နှင့် Column များကိုသာ အသုံးပြုရမည်။ SQL Query များတွင် Parameterized Query ကို အသုံးပြုရမည်။
+
+**အဓိပ္ပာယ်:** User ကို Database ကို တိုက်ရိုက် စီမံခန့်ခွဲခွင့်မပေးဘဲ AML System က သတ်မှတ်ထားသော စည်းမျဉ်းများအတိုင်းသာ Table ဖန်တီးခြင်းနှင့် အသုံးပြုခြင်းကို ခွင့်ပြုရမည်။
+
+---
+
+**B. Database Table များ ဖန်တီးခြင်းနှင့် စီမံခြင်း (Data Object Provisioning Strategy)**
+
+ACE AML Rule Engine မှာ အသုံးပြုမည့် Database Table များအားလုံးကို UI မှ Dynamic ဖန်တီးခြင်း မပြုလုပ်ရပါ။
+
+Table များကို ၎င်းတို့၏ ရည်ရွယ်ချက်အလိုက် အမျိုးအစားသုံးမျိုး ခွဲခြားစီမံရမည်။
+
+| Object Category | ဘယ်လိုဖန်တီးမလဲ | ဘယ်သူက စီမံမလဲ | Rule Builder မှာ အသုံးပြုနိုင်မည့်အချိန် |
+|---|---|---|---|
+| AML Core Tables | System Development/Database Migration ပြုလုပ်စဉ် ကြိုတင်တည်ဆောက်မည်။ | သက်ဆိုင်ရာ AML Data Module က စီမံမည်။ | Metadata Catalog မှာ Register လုပ်ပြီး Approval အောင်မြင်မှ အသုံးပြုနိုင်မည်။ |
+| Metadata Catalog/System Tables | Application Deployment/Database Migration အတွင်း ကြိုတင်တည်ဆောက်မည်။ | AML Rule Engine က စီမံမည်။ | Rule Builder က Catalog API မှတစ်ဆင့်သာ အသုံးပြုမည်။ |
+| Managed Data Tables | CSV Import/Mapping UI မှ Schema သတ်မှတ်ပြီး System က Dynamic ဖန်တီးပေးမည်။ | AML System ၏ Managed Schema အောက်မှာ Data Import Module က စီမံမည်။ | Table ဖန်တီးခြင်း၊ Metadata Registration၊ Validation နှင့် Approval အားလုံး ပြီးမှ အသုံးပြုနိုင်မည်။ |
+
+**Object Category တစ်ခုချင်းစီ၏ အဓိပ္ပာယ်**
+
+**1. AML Core Tables**
+
+AML System ရဲ့ အဓိက Business Data တွေကို သိမ်းဆည်းထားတဲ့ Table တွေဖြစ်သည်။
+
+ဥပမာ -
+- Accounts
+- Transactions
+- Customers
+
+ဒီ Table တွေကို System Development သို့မဟုတ် Database Migration အချိန်မှာ ကြိုတင်တည်ဆောက်ထားရမည်။ CSV Import/Mapping UI မှ User က အသစ်ဖန်တီးခြင်း၊ ဖျက်ခြင်း မပြုလုပ်ရပါ။
+
+**2. Metadata Catalog/System Tables**
+
+AML Rule Engine ရဲ့ Configuration နဲ့ Metadata တွေကို သိမ်းဆည်းထားတဲ့ System Table တွေဖြစ်သည်။
+
+ဥပမာ -
+- MetadataObjects
+- MetadataColumns
+- MetadataRelationships
+- MetadataObjectOperations
+
+ဒီ Table တွေကို Application Deployment သို့မဟုတ် Database Migration အတွင်း ကြိုတင်တည်ဆောက်ထားရမည်။ Mapping UI မှတစ်ဆင့် Dynamic ဖန်တီးခြင်း သို့မဟုတ် ဖျက်ခြင်း မပြုလုပ်ရပါ။
+
+**3. Managed Data Tables**
+
+CSV Import/Mapping UI မှတစ်ဆင့် User က မိမိထည့်သွင်းလိုသော Data အတွက် Schema သတ်မှတ်ပေးပြီး AML System က Database Table အဖြစ် ဖန်တီးပေးသော Table များဖြစ်သည်။
+
+ဥပမာ - Bank Statement သို့မဟုတ် External Customer Dataset ကို CSV ဖြင့် Import လုပ်မည်ဆိုပါက User သည် Table Name၊ Column Name၊ Data Type နှင့် Primary Key စသည်တို့ကို UI မှ သတ်မှတ်ပေးနိုင်သည်။
+
+သို့သော် User က Database Table ကို တိုက်ရိုက်ဖန်တီးခြင်းမဟုတ်ပါ။ AML System ၏ Server-side Table Provisioner က Validation ပြီးမှ Table ကို ဖန်တီးပေးရမည်။
+
+---
+
+**C. Managed Data Table ဖန်တီးခြင်းမှ Rule Builder မှာ အသုံးပြုနိုင်သည်အထိ အဆင့်ဆင့် လုပ်ဆောင်ပုံ**
+
+Managed Data Table အသစ်တစ်ခုကို ဖန်တီးသည့်အခါ အောက်ပါအဆင့်များအတိုင်း လုပ်ဆောင်ရမည်။
+
+```mermaid
+flowchart TD
+    A["1. Mapping UI မှ Table Structure သတ်မှတ်ခြင်း"] --> B["2. Schema Validation ပြုလုပ်ခြင်း"]
+    B --> C["3. Server-side Table Provisioner"]
+    C --> D[("4. AML Managed Schema အောက်တွင် Table ဖန်တီးခြင်း")]
+    D --> E["5. Metadata Catalog ထဲသို့ Register လုပ်ခြင်း"]
+    E --> F["6. Metadata Validation နှင့် Approval"]
+    F --> G["7. Approved Metadata Catalog"]
+    G --> H["8. Rule Builder မှာ ရွေးချယ်အသုံးပြုနိုင်ခြင်း"]
+
+    B -->|Validation Failed| X["Error ပြသပြီး ပြင်ဆင်စေခြင်း"]
+    C -->|Provisioning Failed| Y["Retry / Cleanup"]
+    F -->|Approval Failed| Z["Rule Builder မှာ အသုံးပြုခွင့်မပေးခြင်း"]
+```
+
+**အဆင့်တစ်ခုချင်းစီ၏ ရှင်းလင်းချက်**
+
+| အဆင့် | Component / Process | ဘာလုပ်သလဲ |
+|---|---|---|
+| 1 | Mapping UI Schema Definition | User က Table Name၊ Column Name၊ Data Type၊ Primary Key စသည်တို့ကို UI မှ သတ်မှတ်ပေးသည်။ |
+| 2 | Schema Validation | Table Name၊ Column Name၊ Data Type၊ Length၊ Primary Key နှင့် သက်ဆိုင်ရာ Policy များ မှန်ကန်မှုရှိ/မရှိ စစ်ဆေးသည်။ |
+| 3 | Managed Table Provisioner | Validation အောင်မြင်သော Schema ကို အခြေခံ၍ Server-side မှ Database DDL ကို ထုတ်လုပ်ပေးသည်။ |
+| 4 | AML Managed Schema | Provisioner က ဖန်တီးပေးသော Managed Table များကို AML Database အတွင်းရှိ သတ်မှတ်ထားသော Schema အောက်တွင် သိမ်းဆည်းသည်။ |
+| 5 | Metadata Registration | ဖန်တီးပြီးသော Table ၏ အမည်၊ Column၊ Data Type၊ Primary Key စသည့် အချက်အလက်များကို Metadata Catalog ထဲသို့ မှတ်တမ်းတင်သည်။ |
+| 6 | Metadata Validation and Approval | Primary Key၊ Evaluation Level၊ Relationship၊ Allowed Columns နှင့် Runtime မှာ အသုံးပြုနိုင်မှုတို့ကို ထပ်မံစစ်ဆေးပြီး အတည်ပြုသည်။ |
+| 7 | Approved Metadata Catalog | စစ်ဆေးအတည်ပြုပြီးသော Table Metadata များကို Rule Engine က အသုံးပြုနိုင်ရန် သိမ်းဆည်းထားသည်။ |
+| 8 | Rule Builder Availability | Approval အောင်မြင်ထားသော Table များကိုသာ Trigger Object နှင့် Condition Field ရွေးချယ်မှုတွင် ပြသပေးသည်။ |
+
+**အရေးကြီးသောအချက်**
+
+Table တစ်ခု Database ထဲမှာ ဖန်တီးပြီးသွားတာနဲ့ Rule Builder မှာ ချက်ချင်း အသုံးပြုခွင့်ရတာ မဟုတ်ပါ။
+
+အောက်ပါအဆင့်အားလုံး အောင်မြင်ပြီးမှသာ အသုံးပြုခွင့်ရမည်။
+
+1. Table Provisioning အောင်မြင်ခြင်း။
+2. Metadata Registration အောင်မြင်ခြင်း။
+3. Metadata Validation အောင်မြင်ခြင်း။
+4. Approval အောင်မြင်ခြင်း။
+
+---
+
+**D. Metadata Catalog နှင့် Database Table များအတွက် ထပ်ဆောင်းစည်းမျဉ်းများ**
+
+အထက်ပါလုပ်ငန်းစဉ်များအပြင် Data Structure ပြောင်းလဲမှုများကြောင့် Published Rule များ ထိခိုက်မှုမရှိစေရန် အောက်ပါစည်းမျဉ်းများကို လိုက်နာရမည်။
+
+1. **Metadata Catalog/System Tables များကို UI မှ Dynamic ဖန်တီးခြင်း မပြုရ။**
+
+   Metadata Catalog အတွက် အသုံးပြုသော System Table များကို Database Migration သို့မဟုတ် Application Deployment မှတစ်ဆင့်သာ တည်ဆောက်ရမည်။
+
+2. **AML Core Table များကို သတ်မှတ်ထားသော Deployment Process ဖြင့်သာ ပြင်ဆင်ရမည်။**
+
+   Core Table အသစ်ထည့်ခြင်း သို့မဟုတ် ရှိပြီးသား Schema ပြောင်းလဲခြင်းများကို သက်ဆိုင်ရာ Database Migration နှင့် Deployment Governance အတိုင်း ဆောင်ရွက်ရမည်။
+
+3. **Managed Data Table များကိုသာ Mapping UI မှ Dynamic ဖန်တီးခွင့်ပြုရမည်။**
+
+   User က Schema သတ်မှတ်ပေးနိုင်သော်လည်း Table ကို Server-side Provisioner ကသာ ဖန်တီးပေးရမည်။
+
+4. **Table ဖန်တီးပြီးခြင်းနှင့် Rule Builder မှာ အသုံးပြုနိုင်ခြင်းကို သီးခြားစီ စီမံရမည်။**
+
+   Metadata Registration၊ Schema Validation နှင့် Approval အောင်မြင်ပြီးမှ Rule Builder မှာ အသုံးပြုခွင့်ပေးရမည်။
+
+5. **Provisioning သို့မဟုတ် Registration မအောင်မြင်ပါက မပြည့်စုံသော Data Structure များ မကျန်ရှိစေရ။**
+
+   Table ဖန်တီးခြင်း အောင်မြင်သော်လည်း Metadata Registration မအောင်မြင်ပါက Partial Table/Metadata များကို Cleanup လုပ်နိုင်ရမည်။ ထို့အပြင် Retry ပြန်လုပ်နိုင်သော Recovery Mechanism ကိုလည်း ပံ့ပိုးရမည်။
+
+6. **အသုံးပြုနေသော Published Rule များ၏ Metadata Version ကို ထိန်းသိမ်းရမည်။**
+
+   Approved Object တစ်ခုချင်းစီအတွက် အောက်ပါအချက်များကို သိမ်းဆည်းထားရမည်။
+   - Physical Table/Column Mapping
+   - Database Schema Version
+   - Metadata Version
+
+   ထိုအချက်အလက်များကို Rule Artifact နှင့် နှိုင်းယှဉ်စစ်ဆေးပြီး Compatibility ရှိ/မရှိ ဆုံးဖြတ်နိုင်ရမည်။
+
+7. **Published Rule များကို ထိခိုက်စေနိုင်သော Database Schema ပြောင်းလဲမှုများကို ထိန်းချုပ်ရမည်။**
+
+   အသုံးပြုနေသော Published Rule များတွင် အသုံးပြုထားသည့် Table/Column များကို Drop လုပ်ခြင်း၊ Rename လုပ်ခြင်း သို့မဟုတ် Data Type ပြောင်းလဲခြင်းတို့ကို Impact Analysis နှင့် Controlled Migration မပြုလုပ်ဘဲ ခွင့်မပြုရပါ။
+
+   ဥပမာ `Accounts.Status` ကို Published Rule တစ်ခုက အသုံးပြုနေပါက ထို Column ကို ဖျက်ခြင်း သို့မဟုတ် Data Type ပြောင်းခြင်းမပြုမီ သက်ဆိုင်ရာ Rule များအပေါ် သက်ရောက်မှုရှိ/မရှိ စစ်ဆေးရမည်။
+
+---
+
+**အနှစ်ချုပ်**
+
+Trigger Object Metadata ကို အသုံးပြုရခြင်း၏ အဓိကရည်ရွယ်ချက်မှာ AML Rule Builder မှာ အသုံးပြုမည့် Database Table/View များကို စနစ်တကျ ထိန်းချုပ်နိုင်ရန် ဖြစ်သည်။
+
+- AML Core Tables များကို ကြိုတင်တည်ဆောက်ထားရမည်။
+- Metadata Catalog/System Tables များကို System ကသာ စီမံရမည်။
+- CSV Import/Mapping UI မှ ဖန်တီးသော Managed Data Tables များကိုသာ Dynamic Provisioning ခွင့်ပြုရမည်။
+- Table တစ်ခုကို Rule Builder မှာ အသုံးပြုခွင့်မပေးမီ Metadata Registration၊ Validation နှင့် Approval ပြီးစီးရမည်။
+- Published Rule များကို ထိခိုက်စေနိုင်သော Database Schema ပြောင်းလဲမှုများကို ထိန်းချုပ်ရမည်။
+
+**အဓိကမှတ်သားရန်:** Metadata Catalog သည် Database ထဲရှိ Business Data များကို သိမ်းဆည်းသောနေရာ မဟုတ်ပါ။ Rule Engine က ဘယ် Database Table/View ကို ဘယ်လိုအသုံးပြုခွင့်ရှိသည်ဆိုတာကို စီမံထိန်းချုပ်ပေးသော စာရင်းဖြစ်သည်။
+
 
 #### 4.1.2 Trigger Filter
 
