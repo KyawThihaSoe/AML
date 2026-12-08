@@ -29,7 +29,141 @@ Alert Management၊ Case Management၊ Investigation၊ Customer Management၊ T
 - Alert၊ Case နှင့် Investigation Process များကို သီးခြား Module များဖြင့် စီမံနိုင်ခြင်း။
 - Rule Versioning နှင့် Audit Trail ကို ထိန်းသိမ်းနိုင်ခြင်း။
 - Production Environment အတွက် Monitoring၊ Logging၊ Retry နှင့် Error Handling များ ပါဝင်စေခြင်း။
-- AML System ၏ အခြား Module များနှင့် API သို့မဟုတ် Messaging မှတစ်ဆင့် Integration ပြုလုပ်နိုင်ခြင်း။
+- Production Environment အတွက် Monitoring၊ Logging၊ Retry နှင့် Error Handling များ ပါဝင်စေခြင်း။
+
+## 1.2 အခြေခံဝေါဟာရနှင့် စနစ်အလုပ်လုပ်ပုံ
+
+ဤအပိုင်းတွင် Architecture Document တစ်ခုလုံးတွင် အသုံးပြုထားသော အဓိကဝေါဟာရများနှင့် Data တစ်ခုဝင်လာပြီး Rule Result ထွက်လာသည်အထိ လုပ်ဆောင်ပုံကို အခြေခံမှစ၍ ရှင်းပြထားသည်။
+
+### 1.2.1 အဓိကဝေါဟာရများ
+
+| ဝေါဟာရ | အဓိပ္ပာယ် | ဥပမာ |
+|---|---|---|
+| AML (Anti-Money Laundering) | ငွေကြေးခဝါချမှုနှင့် သံသယဖြစ်ဖွယ် ငွေကြေးလှုပ်ရှားမှုများကို ရှာဖွေစောင့်ကြည့်သည့် လုပ်ငန်းစဉ်နှင့် စနစ် | ပုံမှန်မဟုတ်သော ငွေလွှဲမှုများကို စစ်ဆေးခြင်း |
+| Rule | သတ်မှတ်ထားသော Data နှင့် Business Logic ကို အခြေခံ၍ စစ်ဆေးမည့် စည်းမျဉ်း | Account Status သည် Active ဖြစ်ပြီး Risk Score မြင့်ပါက Alert ဖွင့်ရန် |
+| Trigger | Rule ကို မည်သည့် Data Object နှင့် မည်သည့် Event/အချိန်တွင် စတင်စစ်ဆေးမည်ကို သတ်မှတ်သည့် အပိုင်း | Accounts Table တွင် INSERT/UPDATE/DELETE ဖြစ်ခြင်း |
+| Trigger Operation | Data ပေါ်တွင် ဖြစ်ပေါ်သော ပြောင်းလဲမှုအမျိုးအစား | INSERT = အသစ်ထည့်ခြင်း၊ UPDATE = ပြင်ဆင်ခြင်း၊ DELETE = ဖျက်ခြင်း |
+| Trigger Filter | Event တစ်ခုသည် Rule အတွက် စတင်စစ်ဆေးရန် သက်ဆိုင်မှုရှိ/မရှိကို စစ်သည့် အခြေခံ Filter | Account.Status = "Active" |
+| Condition | Trigger ကိုက်ညီပြီးနောက် Business Rule အရ အမှန်/အမှား စစ်ဆေးသည့် Logic | Transaction.Amount > 100000 |
+| Action | Condition ကိုက်ညီပါက ထုတ်ပေးမည့် ရလဒ် သို့မဟုတ် Command | Score သတ်မှတ်ခြင်း၊ Alert Open Command ထုတ်ခြင်း |
+| Database | Application Data များကို စနစ်တကျ သိမ်းဆည်းထားသည့်နေရာ | AML Database ထဲရှိ Accounts Table |
+| Transaction | Database Operation အစုတစ်ခုကို အောင်မြင်လျှင် အားလုံးသိမ်း၊ မအောင်မြင်လျှင် ပြန်လည်ပယ်ဖျက်စေသည့် လုပ်ဆောင်မှု | Account Update နှင့် Outbox Event Insert ကို တစ်ပြိုင်တည်း Commit လုပ်ခြင်း |
+| Outbox / Transactional Outbox | Business Data ပြောင်းလဲမှုနှင့်အတူ Event ကို Database Transaction တစ်ခုတည်းအတွင်း သိမ်းသည့် Table/Pattern | Account DELETE မလုပ်မီ Before Snapshot ကို Outbox Payload ထဲသိမ်းခြင်း |
+| RabbitMQ | Application များအကြား Message များကို Queue မှတစ်ဆင့် ပို့ဆောင်ပေးသည့် Message Broker | Outbox Publisher က Event ပို့ပြီး Worker က လက်ခံခြင်း |
+| Queue | နောက်မှ လုပ်ဆောင်မည့် Message/Job များကို ယာယီစီထားသည့် လမ်းကြောင်း | Rule Change Event Queue |
+| Worker | Queue မှ Job ကို ယူ၍ သတ်မှတ်ထားသော လုပ်ငန်းကို နောက်ခံတွင် လုပ်ဆောင်သည့် Process | Rule Execution Worker က Condition စစ်ခြင်း |
+| Publisher | Outbox ထဲရှိ Pending Event များကို RabbitMQ သို့ ပို့သည့် Process | Outbox Publisher |
+| Consumer | RabbitMQ Queue မှ Message ကို လက်ခံဖတ်ရှုပြီး ဆက်လက်လုပ်ဆောင်သည့် Process | Rule Execution Consumer |
+| Scheduler | သတ်မှတ်ထားသော အချိန်/အကြိမ်နှုန်းအတိုင်း Execution Job ဖန်တီးပေးသည့် Component | နေ့စဉ် ည ၁၂ နာရီတွင် Account များကို စစ်ဆေးရန် Job ထုတ်ခြင်း |
+| Real-Time Execution | Data Change Event ရောက်လာပြီးနောက် အချိန်တိုအတွင်း Asynchronous အနေဖြင့် Rule စစ်ဆေးခြင်း | Account Status ပြောင်းသည့်အခါ Rule စစ်ခြင်း |
+| Scheduled Execution | သတ်မှတ်ထားသော အချိန်ဇယားအတိုင်း Data အစုအဝေးကို Rule စစ်ဆေးခြင်း | နေ့စဉ် Transaction များကို စစ်ဆေးခြင်း |
+| Snapshot | Event ဖြစ်ပွားချိန်ရှိ Record တစ်ခု၏ တန်ဖိုးများကို မပြောင်းလဲနိုင်သော ပုံစံဖြင့် မှတ်တမ်းတင်ထားခြင်း | DELETE မလုပ်မီ AccountId, Status, RiskLevel တို့ကို သိမ်းခြင်း |
+| Idempotency | တူညီသော Event/Request ကို ထပ်မံရရှိသော်လည်း Result ကို ထပ်မံဖန်တီးခြင်းမဖြစ်စေသည့် ကာကွယ်မှု | EventId တူညီပါက Rule ကို ဒုတိယအကြိမ် မလုပ်ဆောင်ခြင်း |
+| Dead-Letter Queue (DLQ) | Retry အကြိမ်ရေကုန်ဆုံးသော်လည်း မအောင်မြင်သေးသော Message များကို သီးခြားထားသည့် Queue | Invalid Event ကို စစ်ဆေးရန် သီးခြားထားခြင်း |
+
+### 1.2.2 Rule တစ်ခု၏ အခြေခံဖွဲ့စည်းပုံ
+
+Rule တစ်ခုကို အောက်ပါ အပိုင်းသုံးပိုင်းဖြင့် ဖွဲ့စည်းထားသည်။
+
+1. **Trigger – ဘယ်အချိန်မှာ စစ်မလဲ။**  
+   မည်သည့် Table/Object၊ မည်သည့် Operation နှင့် မည်သည့် Execution Mode ကို အသုံးပြုမည်ကို သတ်မှတ်သည်။
+2. **Condition – ဘာကိုက်ညီရမလဲ။**  
+   Trigger Event မှရရှိသော Data ကို အသုံးပြုပြီး Business Logic ကို စစ်ဆေးသည်။
+3. **Action – ကိုက်ညီလျှင် ဘာလုပ်မလဲ။**  
+   Score၊ Alert သို့မဟုတ် Case ဆိုင်ရာ Command/Result ကို သတ်မှတ်သည်။
+
+ဥပမာ Rule တစ်ခု -
+
+```text
+Rule Name       : High Risk Account Rule
+Evaluation Level: Account
+Trigger Object  : Accounts
+Execution Mode  : Real-Time
+Operations      : INSERT, UPDATE, DELETE
+
+Condition:
+    Account.RiskLevel = "HIGH"
+
+Action:
+    Score       = 25
+    Alert Action= Open
+    Alert Message = "High risk account requires review."
+```
+
+ဤဥပမာတွင် INSERT၊ UPDATE၊ DELETE တစ်မျိုးမျိုး ဖြစ်လာတိုင်း Rule တစ်ခုတည်းကို စတင်စစ်ဆေးနိုင်သည်။ Operation သုံးမျိုးအတွက် Condition တစ်ခုတည်းနှင့် Action တစ်ခုတည်းကို အသုံးပြုသည်။ Operation အလိုက် Rule သုံးခု သီးခြားဖန်တီးရန် မလိုအပ်ပါ။
+
+### 1.2.3 Core Banking API မှ Rule Execution အထိ
+
+ဥပမာ Core Banking System တွင် Account အသစ်တစ်ခု ဖန်တီးသည်ဟု ယူဆပါ။
+
+1. Core Banking System က Account Data ကို AML Data Ingestion API သို့ ပေးပို့သည်။
+2. API က Authentication၊ Data Validation နှင့် Duplicate Request ရှိ/မရှိ စစ်ဆေးသည်။
+3. API က AML Database Transaction စတင်ပြီး Accounts Table ထဲသို့ INSERT လုပ်သည်။
+4. တူညီသော Database Transaction အတွင်း `DataObjectChanged` Event ကို OutboxEvents Table ထဲသို့ INSERT လုပ်သည်။
+5. Database Commit အောင်မြင်ပါက API က Core Banking System သို့ `202 Accepted` ပြန်ပေးသည်။
+6. Outbox Publisher က Pending Event ကို ဖတ်ပြီး RabbitMQ သို့ Publish လုပ်သည်။
+7. Rule Execution Worker က Queue မှ Event ကို လက်ခံသည်။
+8. Applicable Rule Resolver က Accounts Object၊ INSERT Operation၊ Real-Time Mode နှင့် Trigger Filter ကိုက်ညီသော Published Rule များကို ရွေးချယ်သည်။
+9. Rule Execution Engine က Trigger Filter၊ Condition နှင့် Action ကို အစဉ်လိုက် လုပ်ဆောင်သည်။
+10. Result ကို Execution Ledger ထဲတွင် သိမ်းပြီး လိုအပ်ပါက Action Command ကို Action Outbox မှတစ်ဆင့် Alert/Case Integration သို့ ပို့သည်။
+
+အရေးကြီးချက်မှာ `202 Accepted` သည် Data နှင့် Outbox Event ကို Database ထဲတွင် လက်ခံသိမ်းဆည်းပြီးကြောင်းကိုသာ ဆိုလိုသည်။ Rule Evaluation ပြီးဆုံးကြောင်းကို မဆိုလိုပါ။
+
+### 1.2.4 CSV Import မှ Rule Execution အထိ
+
+1. အသုံးပြုသူက CSV File ကို Import UI မှ Upload လုပ်သည်။
+2. System က Import Job ဖန်တီးပြီး CSV Row များကို Staging Table ထဲသို့ Load လုပ်သည်။
+3. Header၊ Data Type၊ Required Field၊ Duplicate Key နှင့် Relationship များကို Validate လုပ်သည်။
+4. Valid Row များကိုသာ သတ်မှတ်ထားသော Batch အလိုက် Target AML Table သို့ သိမ်းသည်။
+5. Row အသစ်ဖြစ်ပါက INSERT Event၊ ရှိပြီးသား Row ကို ပြင်ဆင်ပါက UPDATE Event ဖန်တီးသည်။
+6. Target Data နှင့် Outbox Event များကို Batch တစ်ခုစီအတွက် Database Transaction တစ်ခုတည်းအတွင်း Commit လုပ်သည်။
+7. Outbox Publisher က Event များကို RabbitMQ သို့ ပို့သည်။
+8. Rule Execution Worker က Event များကို လက်ခံပြီး သက်ဆိုင်ရာ Rule များကို စစ်ဆေးသည်။
+
+CSV Import တွင် `EvaluateAsRealTime`, `HistoricalBatchReview` နှင့် `ImportOnly` Policy များကို အသုံးပြုနိုင်သည်။ ထို့ကြောင့် Historical Data Import လုပ်ခြင်းကြောင့် Real-Time Alert များ မလိုအပ်ဘဲ ထွက်ပေါ်လာခြင်းကို ထိန်းချုပ်နိုင်သည်။
+
+### 1.2.5 Real-Time နှင့် Scheduled Execution ကွာခြားချက်
+
+| အချက် | Real-Time Execution | Scheduled Execution |
+|---|---|---|
+| စတင်စေသည့်အရာ | INSERT/UPDATE/DELETE Event | သတ်မှတ်ထားသော Schedule Time |
+| Job ထုတ်ပေးသူ | Outbox Publisher မှ RabbitMQ သို့ Event ပို့သည် | Rule Scheduler |
+| အလုပ်လုပ်ပုံ | Event တစ်ခုနှင့် သက်ဆိုင်သော Record/Target ကို စစ်ဆေးသည် | သတ်မှတ်ထားသော Data Set ကို Batch အလိုက် စစ်ဆေးနိုင်သည် |
+| အသုံးပြုသည့် Runtime | Shared Rule Execution Worker/Engine | Shared Rule Execution Worker/Engine |
+| ဥပမာ | Account RiskLevel ပြောင်းလဲသည့်အခါ Rule စစ်ခြင်း | နေ့စဉ် Transaction အားလုံးကို Rule စစ်ခြင်း |
+
+### 1.2.6 Outbox နှင့် RabbitMQ ကို ခွဲခြားနားလည်ရန်
+
+Outbox သည် Database ထဲတွင် Event ကို ယုံကြည်စိတ်ချစွာ သိမ်းဆည်းထားသည့် နေရာဖြစ်သည်။ RabbitMQ သည် ထို Event ကို သက်ဆိုင်ရာ Consumer/Worker များထံ ပို့ဆောင်ပေးသည့် Message Broker ဖြစ်သည်။
+
+```text
+Business Data Change
+       |
+       v
+AML Database Transaction
+   |               |
+   |               +--> Outbox Event
+   +--> Target Data
+       |
+       v
+Transaction Commit
+       |
+       v
+Outbox Publisher
+       |
+       v
+RabbitMQ Queue
+       |
+       v
+Rule Execution Worker
+       |
+       v
+Rule Execution Engine
+```
+
+Outbox နှင့် Target Data ကို တူညီသော Transaction အတွင်း Commit လုပ်ခြင်းကြောင့် Data သိမ်းပြီး Event မကျန်ခဲ့ခြင်း၊ သို့မဟုတ် Event ရှိပြီး Data မသိမ်းရသေးခြင်းတို့ကို ကာကွယ်နိုင်သည်။ RabbitMQ သို့ Publish လုပ်ခြင်းမှာ နောက်ဆက်တွဲ Asynchronous Process ဖြစ်သည်။
+
+---
 
 ---
 
@@ -269,7 +403,7 @@ Trigger Tab တွင် အောက်ပါ Configuration များ ပါ
 | Evaluation Level | Account Level သို့မဟုတ် Transaction Level |
 | Trigger Object | Metadata Catalog မှ ခွင့်ပြုထားသော Table/View |
 | Execution Mode | Real-Time သို့မဟုတ် Scheduled |
-| Trigger Operation | INSERT, UPDATE, DELETE စသည်တို့ထဲမှ ခွင့်ပြုထားသည့် Operation |
+| Trigger Operations | INSERT, UPDATE, DELETE ထဲမှ တစ်မျိုး သို့မဟုတ် အများအပြားကို Multi-Select ဖြင့် ရွေးချယ်ခြင်း |
 | Trigger Filter | Trigger Object ၏ Field များအပေါ် Filter သတ်မှတ်ခြင်း |
 | Schedule Definition | Scheduled Mode အတွက်သာ လိုအပ်သည် |
 
@@ -279,11 +413,19 @@ Trigger Tab တွင် အောက်ပါ Configuration များ ပါ
 Evaluation Level : Account Level
 Trigger Object   : Accounts
 Execution Mode   : Real-Time
-Trigger Operation: UPDATE
+Trigger Operations : INSERT, UPDATE, DELETE
 
 Trigger Filter:
     Account.Status = "Active"
 ```
+
+**Multi-Select အလုပ်လုပ်ပုံ**
+
+- INSERT, UPDATE, DELETE တို့ကို တစ်မျိုးချင်း သို့မဟုတ် သုံးမျိုးလုံး ရွေးချယ်နိုင်သည်။
+- ရွေးချယ်ထားသော Operation တစ်မျိုးမျိုးအတွက် Event ရောက်လာပါက Rule တစ်ခုတည်းကို စစ်ဆေးမည်။
+- Operation အားလုံးသည် Condition Definition တစ်ခုတည်းနှင့် Action Configuration တစ်ခုတည်းကို မျှဝေသုံးစွဲမည်။
+- Operation တစ်မျိုးစီအတွက် Rule သီးခြားဖန်တီးရန် မလိုအပ်ပါ။
+- Event ၏ Operation သည် Rule ၏ `operations` စာရင်းထဲတွင် ပါဝင်မှသာ Rule ကို ရွေးချယ်မည်။
 
 Trigger Filter သည် Trigger Event ကို Rule အတွက် သက်ဆိုင်/မသက်ဆိုင် စစ်ဆေးရန် အသုံးပြုသည်။ Trigger Filter သည် Condition Tab ရှိ Business Condition များနှင့် မတူညီပါ။
 
@@ -565,12 +707,13 @@ sequenceDiagram
 
 1. Core Banking သည် Account/Transaction Data ကို AML Data Ingestion API သို့ ပေးပို့သည်။
 2. API သည် Authentication၊ Schema Validation၊ Business Validation နှင့် Idempotency စစ်ဆေးသည်။
-3. Database Transaction စတင်ပြီး Target Table ထဲသို့ INSERT သို့မဟုတ် UPDATE လုပ်သည်။
-4. တူညီသော Transaction အတွင်း Outbox Event တစ်ခုကို INSERT လုပ်သည်။
-5. Commit အောင်မြင်မှသာ API က `202 Accepted` နှင့် Ingestion ID ကို ပြန်ပေးသည်။
-6. Outbox Publisher က Unpublished Event များကို ဖတ်ပြီး RabbitMQ သို့ Publish လုပ်သည်။
-7. Publisher Confirm ရရှိပြီးမှ Outbox Record ကို Published အဖြစ် Mark လုပ်သည်။
-8. Rule Execution Worker က Event ကို Consume လုပ်ပြီး Applicable Rule များကို Execute လုပ်သည်။
+3. Database Transaction စတင်ပြီး Operation အလိုက် INSERT၊ UPDATE သို့မဟုတ် DELETE လုပ်သည်။
+4. INSERT ဖြစ်ပါက `after` Snapshot၊ UPDATE ဖြစ်ပါက `after` နှင့် လိုအပ်ပါက `before` Snapshot၊ DELETE ဖြစ်ပါက Delete မလုပ်မီ `before` Snapshot ကို ဖမ်းယူသည်။
+5. တူညီသော Transaction အတွင်း Snapshot ပါဝင်သော Outbox Event တစ်ခုကို INSERT လုပ်သည်။
+6. Commit အောင်မြင်မှသာ API က `202 Accepted` နှင့် Ingestion ID ကို ပြန်ပေးသည်။
+7. Outbox Publisher က Unpublished Event များကို ဖတ်ပြီး RabbitMQ သို့ Publish လုပ်သည်။
+8. Publisher Confirm ရရှိပြီးမှ Outbox Record ကို Published အဖြစ် Mark လုပ်သည်။
+9. Rule Execution Worker က Event ကို Consume လုပ်ပြီး Applicable Rule များကို Execute လုပ်သည်。
 
 **Atomicity အရေးကြီးချက်:** Target Data Commit ဖြစ်ပြီး Outbox Event မရေးနိုင်သည့် အခြေအနေ မဖြစ်စေရန် Data နှင့် Outbox ကို တူညီသော Local Database Transaction အတွင်း သိမ်းရမည်။
 
@@ -668,18 +811,28 @@ ON OutboxEvents(Status, NextRetryAtUtc, Id)
 WHERE PublishedAtUtc IS NULL;
 ```
 
-Database Engine အလိုက် Filtered Index၊ Lock Hint နှင့် Identity Syntax များကို ပြင်ဆင်ရမည်။ `Payload` တွင် PII အပြည့်အစုံထည့်ခြင်းထက် Event Envelope နှင့် Record Key ကိုသာ ထည့်ပြီး Worker က AML Database မှ လိုအပ်သည့် Data ကို ပြန်ဖတ်ခြင်းကို ဦးစားပေးသည်။
+Database Engine အလိုက် Filtered Index၊ Lock Hint နှင့် Identity Syntax များကို ပြင်ဆင်ရမည်။ `Payload` သည် Event Envelope နှင့် Operation အလိုက် လိုအပ်သော Snapshot များကို JSON အဖြစ် သိမ်းဆည်းနိုင်ရမည်။
+
+**Snapshot သိမ်းဆည်းရန် မဖြစ်မနေလိုအပ်သည့် အခြေအနေများ**
+
+- `INSERT` – Record အသစ်ကို Commit လုပ်ပြီးနောက် `after` Snapshot ကို သိမ်းဆည်းရန်။
+- `UPDATE` – လုပ်ငန်းလိုအပ်ချက်အရ `before` နှင့် `after` Snapshot နှစ်ခုလုံးကို သိမ်းဆည်းရန်။ အနည်းဆုံး Rule Evaluation အတွက် လိုအပ်သည့် Post-Update Value များကို ရရှိနိုင်ရမည်။
+- `DELETE` – Delete မလုပ်မီ Record ၏ `before` Snapshot ကို ဖတ်ယူပြီး Outbox Payload ထဲတွင် မဖြစ်မနေ သိမ်းဆည်းရန်။ Delete ပြီးနောက် Target Table မှ Record ကို ပြန်ဖတ်၍ မရနိုင်သောကြောင့် Worker သည် Outbox Snapshot ကို အသုံးပြုရမည်။
+
+Snapshot ထဲတွင် Rule Evaluation အတွက် အတည်ပြုထားသော Column များကိုသာ ထည့်ရမည်။ Sensitive/PII Field များကို Metadata Catalog နှင့် Data Protection Policy အရ Mask/Exclude လုပ်ရမည်။ Snapshot ကို Outbox Payload ထဲတွင် သိမ်းထားခြင်းကြောင့် Event ကို နောက်ကျမှ Consume လုပ်သည့်အခါတွင်လည်း Event ဖြစ်ပွားချိန်က Data ကို ပြန်လည်အသုံးပြုနိုင်သည်။
 
 ### 5.7 Standard Data Change Event Contract
+
+`DataObjectChanged` Event တွင် Operation အလိုက် Snapshot ပါဝင်ရမည်။ `before` နှင့် `after` သည် Record ၏ Event ဖြစ်ပွားချိန်က Value များကို ကိုယ်စားပြုသည်။
 
 ```json
 {
   "eventId": "7f0f3a1e-6c24-4d5e-8b11-123456789abc",
   "eventType": "DataObjectChanged",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "sourceSystem": "CORE_BANKING",
   "sourceObject": "Accounts",
-  "operation": "INSERT",
+  "operation": "DELETE",
   "recordKey": {
     "AccountId": "ACC-10001"
   },
@@ -688,7 +841,12 @@ Database Engine အလိုက် Filtered Index၊ Lock Hint နှင့် I
     "CustomerId",
     "Status"
   ],
-  "before": null,
+  "before": {
+    "AccountId": "ACC-10001",
+    "CustomerId": "CUS-001",
+    "Status": "Active",
+    "RiskLevel": "HIGH"
+  },
   "after": null,
   "evaluationPolicy": "EvaluateAsRealTime",
   "importJobId": null,
@@ -697,30 +855,137 @@ Database Engine အလိုက် Filtered Index၊ Lock Hint နှင့် I
 }
 ```
 
+Operation အလိုက် Snapshot သတ်မှတ်ချက် -
+
+| Operation | `before` | `after` | အသုံးပြုမည့် Evaluation Data |
+|---|---|---|---|
+| INSERT | `null` | မဖြစ်မနေ ပါဝင်ရမည် | `after` |
+| UPDATE | လိုအပ်ချက်အရ ပါဝင်ရမည် | မဖြစ်မနေ ပါဝင်ရမည် | ပုံမှန်အားဖြင့် `after`; Change Detection လိုအပ်ပါက `before` နှင့် `after` နှစ်ခုလုံး |
+| DELETE | မဖြစ်မနေ ပါဝင်ရမည် | `null` | `before` |
+
 Contract Rules -
 
 - `eventId` သည် Unique ဖြစ်ရမည်။
 - `operation` သည် `INSERT`, `UPDATE`, `DELETE` တို့အနက် တစ်ခုဖြစ်ရမည်။
 - `recordKey` သည် Evaluation Target ကို သီးခြားသတ်မှတ်နိုင်ရမည်။
 - `changedColumns` သည် Application က သိရှိထားသော ပြောင်းလဲသည့် Column များကိုသာ ထည့်ရမည်။
-- `before`/`after` ကို လိုအပ်ပြီး ခွင့်ပြုထားသည့်အခါသာ ထည့်ရန်။ Sensitive Data များကို မထည့်ရ။
+- `INSERT` Event တွင် `after` Snapshot မဖြစ်မနေ ပါရမည်။
+- `UPDATE` Event တွင် `after` Snapshot မဖြစ်မနေ ပါရမည်။ Before/After Comparison လိုအပ်သည့် Rule များအတွက် `before` ကိုပါ ထည့်ရမည်။
+- `DELETE` Event တွင် Delete မလုပ်မီ ဖတ်ယူထားသော `before` Snapshot မဖြစ်မနေ ပါရမည်။ `after` သည် `null` ဖြစ်ရမည်။
+- `before`/`after` Snapshot များတွင် Rule Evaluation အတွက် ခွင့်ပြုထားသော Field များကိုသာ ထည့်ရမည်။ Sensitive Data များကို Policy အရ Mask/Exclude လုပ်ရမည်။
 - `evaluationPolicy` ဖြင့် Import Event ကို Run လုပ်မည်/မလုပ်မည် ဆုံးဖြတ်နိုင်ရမည်။
 - `importJobId` သည် CSV Import မှလာသော Event များကို Trace လုပ်ရန် အသုံးပြုရမည်။
-- `schemaVersion` ပြောင်းလဲပါက Consumer Compatibility ကို စစ်ဆေးရမည်။
+- Snapshot ပါဝင်လာသောကြောင့် Contract ပြောင်းလဲမှုကို `schemaVersion` ဖြင့် ထိန်းချုပ်ပြီး Consumer Compatibility စစ်ဆေးရမည်။
+
+### 5.7.1 DELETE အတွက် Before Snapshot ဖမ်းယူပုံ
+
+DELETE Event ကို ဖန်တီးရာတွင် Record ကို အရင်ဖျက်ပြီးမှ Outbox ကို ရေးသားခြင်း မပြုရပါ။ Record ဖျက်ပြီးသွားပါက Database မှ မူလ Value များကို ပြန်လည်ရယူရန် မဖြစ်နိုင်တော့ပါ။
+
+အောက်ပါ Operation များကို Database Transaction တစ်ခုတည်းအတွင်း ဆောင်ရွက်ရမည်။
+
+```text
+BEGIN TRANSACTION
+
+1. DELETE လုပ်မည့် Record ကို Primary Key ဖြင့် ဖတ်ပါ။
+2. Rule Evaluation အတွက် ခွင့်ပြုထားသော Column များကို Before Snapshot အဖြစ် ယူပါ။
+3. Target Table မှ Record ကို DELETE လုပ်ပါ။
+4. Operation = DELETE နှင့် before = Snapshot ပါသော Outbox Event ကို INSERT လုပ်ပါ။
+5. Transaction ကို COMMIT လုပ်ပါ။
+
+COMMIT
+```
+
+ဥပမာ SQL ပုံစံ (Database Engine အလိုက် Locking Syntax ကို ပြင်ဆင်ရန်) -
+
+```sql
+BEGIN TRANSACTION;
+
+-- 1. Capture the record before deleting it.
+SELECT
+    AccountId,
+    CustomerId,
+    Status,
+    RiskLevel
+INTO #BeforeDelete
+FROM dbo.Accounts
+WHERE AccountId = @AccountId;
+
+-- 2. Delete the target record.
+DELETE FROM dbo.Accounts
+WHERE AccountId = @AccountId;
+
+-- 3. Persist the DELETE event and its before snapshot
+--    in the same transaction.
+INSERT INTO dbo.OutboxEvents
+(
+    EventId,
+    EventType,
+    SchemaVersion,
+    SourceSystem,
+    SourceObject,
+    Operation,
+    RecordKey,
+    Payload,
+    CreatedAtUtc,
+    Status
+)
+SELECT
+    @EventId,
+    N'DataObjectChanged',
+    2,
+    N'CORE_BANKING',
+    N'Accounts',
+    N'DELETE',
+    @RecordKey,
+    @PayloadContainingBeforeSnapshot,
+    SYSUTCDATETIME(),
+    N'Pending';
+
+COMMIT TRANSACTION;
+```
+
+အထက်ပါ SQL သည် Logical Example ဖြစ်သည်။ Production Implementation တွင် Concurrent Update/Delete များကြောင့် Snapshot နှင့် Delete Result မကွဲလွဲစေရန် သင့်လျော်သော Transaction Isolation/Locking Strategy ကို ရွေးချယ်ရမည်။ Record မရှိတော့ပါက DELETE Event မထုတ်ရ၊ သို့မဟုတ် Business Contract အရ No-Op အဖြစ် မှတ်တမ်းတင်ရမည်။
+
+### 5.7.2 UPDATE အတွက် Before/After Snapshot ဖမ်းယူပုံ
+
+UPDATE အတွက် Before/After Value နှစ်မျိုးလုံးကို သိမ်းဆည်းထားပါက Rule Engine သည် ပြောင်းလဲမှုမတိုင်မီနှင့် ပြောင်းလဲပြီးနောက် Value များကို နှိုင်းယှဉ်နိုင်သည်။
+
+ဥပမာ -
+
+```json
+{
+  "operation": "UPDATE",
+  "recordKey": {
+    "AccountId": "ACC-10001"
+  },
+  "before": {
+    "AccountId": "ACC-10001",
+    "Status": "Active",
+    "RiskLevel": "MEDIUM"
+  },
+  "after": {
+    "AccountId": "ACC-10001",
+    "Status": "Blocked",
+    "RiskLevel": "HIGH"
+  }
+}
+```
+
+UPDATE Snapshot များကို Capture လုပ်ရာတွင် `before` သည် Update မလုပ်မီ Value ဖြစ်ပြီး `after` သည် Update ပြီးနောက် Value ဖြစ်ကြောင်း တစ်သမတ်တည်း သတ်မှတ်ရမည်။ Rule Condition သည် ပုံမှန်အားဖြင့် `after` Context ကို စစ်ဆေးနိုင်ပြီး၊ လိုအပ်ပါက `before` နှင့် `after` ကို နှိုင်းယှဉ်သည့် Expression များကို Safe DSL အဖြစ် ပံ့ပိုးနိုင်သည်။
 
 ### 5.8 INSERT / UPDATE / DELETE Semantics
 
-| Source Operation | Outbox Event | Rule Trigger Operation |
-|---|---|---|
-| Core Banking API မှ Record အသစ် | INSERT | INSERT ကို Subscribe လုပ်ထားသော Real-Time Rule များသာ |
-| Core Banking API မှ Record ပြင်ဆင် | UPDATE | UPDATE ကို Subscribe လုပ်ထားသော Real-Time Rule များသာ |
-| CSV မှ Record အသစ် | INSERT | Import Evaluation Policy ခွင့်ပြုပါက INSERT Rule များ |
-| CSV မှ Existing Record ပြင်ဆင် | UPDATE | Import Evaluation Policy ခွင့်ပြုပါက UPDATE Rule များ |
-| Record ဖျက်ခြင်း | DELETE | DELETE ကို Subscribe လုပ်ထားသော Rule များသာ |
+| Source Operation | Outbox Event | Snapshot လိုအပ်ချက် | Rule Trigger Operation |
+|---|---|---|---|
+| Core Banking API မှ Record အသစ် | INSERT | `after` မဖြစ်မနေ | INSERT ကို ရွေးထားသော Rule များ |
+| Core Banking API မှ Record ပြင်ဆင် | UPDATE | `after` မဖြစ်မနေ၊ လိုအပ်ပါက `before` ပါ | UPDATE ကို ရွေးထားသော Rule များ |
+| CSV မှ Record အသစ် | INSERT | `after` မဖြစ်မနေ | Import Evaluation Policy ခွင့်ပြုပါက INSERT ကို ရွေးထားသော Rule များ |
+| CSV မှ Existing Record ပြင်ဆင် | UPDATE | `after` မဖြစ်မနေ၊ လိုအပ်ပါက `before` ပါ | Import Evaluation Policy ခွင့်ပြုပါက UPDATE ကို ရွေးထားသော Rule များ |
+| Record ဖျက်ခြင်း | DELETE | `before` မဖြစ်မနေ၊ `after = null` | DELETE ကို ရွေးထားသော Rule များ |
 
-Rule ၏ Trigger Operation သည် Event ထုတ်ပေးသည့် Mechanism မဟုတ်ပါ။ ၎င်းသည် ရရှိလာသော Event များထဲမှ မည်သည့် Operation ကို Rule က လက်ခံမည်ကို သတ်မှတ်သည့် Filter ဖြစ်သည်။
+Rule ၏ Trigger Operations သည် Event ထုတ်ပေးသည့် Mechanism မဟုတ်ပါ။ ၎င်းသည် ရရှိလာသော Event များထဲမှ မည်သည့် Operation များကို Rule က လက်ခံမည်ကို သတ်မှတ်သည့် Multi-Select Filter ဖြစ်သည်။
 
-ဥပမာ `Accounts` အတွက် `UPDATE` သတ်မှတ်ထားသော Rule သည် Account အသစ် `INSERT` ဖြစ်သည့်အခါ မလုပ်ဆောင်ပါ။ New Account ကို စစ်ဆေးလိုပါက သီးခြား `INSERT` Rule တစ်ခု ဖန်တီးရမည်။
+ဥပမာ Rule တစ်ခုတွင် `operations = ["INSERT", "UPDATE", "DELETE"]` ဟု သတ်မှတ်ထားပါက Operation သုံးမျိုးလုံးအတွက် Rule တစ်ခုတည်းကို စစ်ဆေးမည်။ Condition Definition တစ်ခုတည်းနှင့် Action Configuration တစ်ခုတည်းကို မျှဝေသုံးစွဲမည်။ Event Operation သည် ရွေးချယ်ထားသော Operation စာရင်းထဲတွင် မပါဝင်ပါက Rule ကို Execute မလုပ်ပါ။
 
 ### 5.9 Applicable Rule Matching
 
@@ -730,9 +995,15 @@ Event ရရှိလာသည့်အခါ အောက်ပါအချက�
 - `ExecutionMode = RealTime` ဖြစ်ရမည်။
 - Trigger Object သည် Event Source Object နှင့် Metadata Mapping အရ ကိုက်ညီရမည်။
 - Evaluation Level သည် Object Metadata နှင့် ကိုက်ညီရမည်။
-- Event Operation သည် Rule Trigger Operation နှင့် ကိုက်ညီရမည်။
+- Event Operation သည် Rule ၏ Multi-Select `operations` စာရင်းထဲတွင် ပါဝင်ရမည်။
 - Event Evaluation Policy သည် Rule Execution ကို ခွင့်ပြုရမည်။
 - Trigger Filter သည် ကိုက်ညီရမည်။
+
+Evaluation Context တည်ဆောက်ရာတွင် Operation အလိုက် Event Snapshot ကို အသုံးပြုရမည်။
+
+- INSERT – `after` Snapshot ကို Record Context အဖြစ် အသုံးပြုရန်။
+- UPDATE – ပုံမှန်အားဖြင့် `after` Snapshot ကို အသုံးပြုပြီး Before/After Comparison လိုအပ်ပါက နှစ်ခုလုံးကို Context ထဲသို့ ထည့်ရန်။
+- DELETE – Database မှ Record ကို ပြန်ဖတ်ရန် မကြိုးစားဘဲ Outbox ထဲရှိ `before` Snapshot ကို Record Context အဖြစ် အသုံးပြုရန်။
 
 Scheduled Rule များကို Real-Time Event ဖြင့် Execute မလုပ်ရပါ။
 
@@ -1096,7 +1367,7 @@ Metadata Catalog သည် Approved Database Object များ၏ Metadata က
 |---|---|
 | Rules | Rule Identity နှင့် Current Lifecycle |
 | RuleVersions | Immutable Rule Configuration Snapshot |
-| RuleTriggerDefinitions | Trigger Configuration |
+| RuleTriggerDefinitions | Trigger Configuration (Operations Multi-Select) |
 | RuleConditionReferences | Rule နှင့် Condition Version Mapping |
 | RuleActionDefinitions | Action Configuration |
 | ConditionDefinitions | Condition Identity |
@@ -1342,7 +1613,7 @@ sequenceDiagram
     UI->>IW: Start Import Job + Evaluation Mode
     IW->>DB: Begin batch transaction
     IW->>T: Insert/Update valid rows
-    IW->>O: Insert matching INSERT/UPDATE events
+    IW->>O: Insert matching INSERT/UPDATE/DELETE events with snapshots
     IW->>DB: Commit batch
     P->>O: Claim pending events
     P->>MQ: Publish events
@@ -1587,7 +1858,8 @@ Response -
   "executionMode": "RealTime",
   "operations": [
     "INSERT",
-    "UPDATE"
+    "UPDATE",
+    "DELETE"
   ],
   "filter": {
     "operator": "AND",
@@ -1602,6 +1874,8 @@ Response -
   }
 }
 ```
+
+`operations` သည် Multi-Select Array ဖြစ်ပြီး `INSERT`, `UPDATE`, `DELETE` ထဲမှ တစ်မျိုး သို့မဟုတ် အများအပြား ပါဝင်နိုင်သည်။ ဤ Rule အတွက် Operation အားလုံးသည် Condition Definition တစ်ခုတည်းနှင့် Action Configuration တစ်ခုတည်းကို အသုံးပြုမည်။ Operation တစ်မျိုးစီအတွက် Trigger Configuration ကို Rule သီးခြားဖန်တီးရန် မလိုအပ်ပါ။
 
 `triggerObjectId` နှင့် `fieldId` တို့သည် Metadata Catalog မှ ထုတ်ပေးထားသော Identifier များသာ ဖြစ်ရမည်။ API သည် Physical Table Name သို့မဟုတ် SQL ကို လက်မခံရပါ။
 
@@ -1647,10 +1921,10 @@ Publish မလုပ်မီ အောက်ပါ Validation များက�
 | Evaluation Level | Account သို့မဟုတ် Transaction တစ်ခုကို ရွေးထားရမည် |
 | Trigger Object | Metadata Catalog တွင် ရှိပြီး Enabled ဖြစ်ရမည် |
 | Level Mapping | Trigger Object သည် Evaluation Level နှင့် ကိုက်ညီရမည် |
-| Trigger Operation | Object အတွက် Support လုပ်ထားသော Operation ဖြစ်ရမည် |
+| Trigger Operations | အနည်းဆုံး Operation တစ်ခု ရွေးထားရမည်၊ ရွေးထားသည့် Operation အားလုံးကို Object က Support လုပ်ရမည် |
 | Trigger Filter | Field, Operator နှင့် Value Type မှန်ကန်ရမည် |
 | Execution Mode | Real-Time သို့မဟုတ် Scheduled တစ်ခုကို ရွေးထားရမည် |
-| Real-Time Source | Trigger Object သည် Ingestion API/CSV Import Outbox Event ထုတ်ပေးနိုင်ရမည် |
+| Snapshot Contract | DELETE အတွက် Before Snapshot မဖြစ်မနေ၊ UPDATE အတွက် သတ်မှတ်ထားသော Before/After Policy ပြည့်စုံရမည် |\n| Real-Time Source | Trigger Object သည် Ingestion API/CSV Import Outbox Event ထုတ်ပေးနိုင်ရမည် |
 | Scheduled Definition | Scheduled Mode ဖြစ်ပါက Schedule Definition ပြည့်စုံရမည် |
 | Condition | New Condition သို့မဟုတ် Existing Condition Version တစ်ခု သတ်မှတ်ထားရမည် |
 | Condition Type | Field/Operator/Value Type ကိုက်ညီရမည် |
@@ -1880,7 +2154,7 @@ Deployment Unit များကို စတင်ချိန်တွင် �
 | Mapping UI | Managed Table Provisioning + Relationship Catalog | Source Column နှင့် AML Target Schema ကို UI မှ ထိန်းချုပ်ရန် |
 | External Rule Integration | Stable Rule API ID + Authenticated Evaluation API | External System မှ Rule ကို Invoke လုပ်ပြီး Result ရယူရန် |
 | Execution Mode | Real-Time / Scheduled | Event-driven နှင့် Time-driven Execution နှစ်မျိုးပံ့ပိုးရန် |
-| Real-Time Capture | AML API/CSV Import + Transactional Outbox | Data Write နှင့် Event Write ကို Atomic ဖြစ်စေရန်; CDC မလိုအပ်ရန် |
+| Trigger Operations | INSERT/UPDATE/DELETE Multi-Select; Condition နှင့် Action တစ်စုံတည်းကို မျှဝေသုံးစွဲရန် | Operation အလိုက် Rule ထပ်ဖန်တီးရန် မလိုစေရန် |\n| Event Snapshot | INSERT After၊ UPDATE Before/After Policy၊ DELETE Before Snapshot | DELETE ပြီးနောက် Record မရှိတော့သည့်အခြေအနေတွင် Event-Time Data ကို ထိန်းသိမ်းရန် |\n| Real-Time Capture | AML API/CSV Import + Transactional Outbox | Data Write နှင့် Event Write ကို Atomic ဖြစ်စေရန်; CDC မလိုအပ်ရန် |
 | Internal Messaging | RabbitMQ | Asynchronous Job Processing နှင့် Retry ပံ့ပိုးရန် |
 | Condition Reuse | Immutable Condition Version | Shared Condition ပြင်ဆင်မှုကြောင့် Rule အဟောင်း မပြောင်းလဲစေရန် |
 | Rule Versioning | Immutable Published Snapshot | Reproducibility နှင့် Auditability |
