@@ -18,17 +18,18 @@ ACE AML Rule Engine သည် AML System ၏ သတ်မှတ်ထားသ�
 
 Alert Management၊ Case Management၊ Investigation၊ Customer Management၊ Transaction Ingestion နှင့် အခြား AML System Module များ၏ Internal Architecture များသည် ဤ Document ၏ Scope ပြင်ပတွင် ရှိသည်။ Rule Engine သည် လိုအပ်သည့်အခါ Alert/Case ဆိုင်ရာ Command သို့မဟုတ် Event များကို Integration Contract အဖြစ်သာ ထုတ်ပေးမည်ဖြစ်သည်။
 
-### 1.1 Design Goals
+## 1.1 Architecture Objectives
 
-- Rule များကို Code ပြင်ဆင်ရန်မလိုဘဲ Configuration ဖြင့် ဖန်တီးနိုင်ရန်။
-- Account Level နှင့် Transaction Level အလိုက် Rule များကို သီးခြားသတ်မှတ်နိုင်ရန်။
-- AML System ၏ ကိုယ်ပိုင် Database ထဲရှိ ခွင့်ပြုထားသော Table/View များမှ Trigger Object ရွေးချယ်နိုင်ရန်။
-- Real-Time နှင့် Scheduled Execution Mode နှစ်မျိုးကို ပံ့ပိုးရန်။
-- Rule တစ်ခုစီတွင် Trigger, Condition, Action ဟူသော အပိုင်းသုံးပိုင်းသာ ပါဝင်ရန်။
-- Rule Version များကို Immutable Snapshot အဖြစ် ထိန်းသိမ်းရန်။
-- Duplicate Event များကြောင့် Action ထပ်မံဖြစ်ပေါ်ခြင်းကို ကာကွယ်ရန်။
-- Arbitrary SQL နှင့် User-defined Code များကို Runtime တွင် တိုက်ရိုက်မလုပ်ဆောင်စေရန်။
-- Rule Execution ကို Horizontal Scaling ပြုလုပ်နိုင်ရန်။
+- AML Business Modules များကို သီးခြားတာဝန်ယူမှုရှိစေရန် ခွဲခြားထားခြင်း။
+- Rule Engine ကို AML System ၏ သီးခြား Module တစ်ခုအဖြစ် တည်ဆောက်ခြင်း။
+- Rule များကို Application Code ပြင်ဆင်စရာမလိုဘဲ Configuration မှတစ်ဆင့် ဖန်တီး၊ ပြင်ဆင်၊ စီမံနိုင်ခြင်း။
+- Trigger Source ကို AML System ၏ ကိုယ်ပိုင် Database ထဲရှိ Table များမှ Configuration အဖြစ် ရွေးချယ်နိုင်ခြင်း။
+- Condition နှင့် Rule များကို Dynamic Evaluation ပြုလုပ်နိုင်ခြင်း။
+- Transaction Processing နှင့် Rule Execution များကို Asynchronous Architecture ဖြင့် ဆောင်ရွက်နိုင်ခြင်း။
+- Alert၊ Case နှင့် Investigation Process များကို သီးခြား Module များဖြင့် စီမံနိုင်ခြင်း။
+- Rule Versioning နှင့် Audit Trail ကို ထိန်းသိမ်းနိုင်ခြင်း။
+- Production Environment အတွက် Monitoring၊ Logging၊ Retry နှင့် Error Handling များ ပါဝင်စေခြင်း။
+- AML System ၏ အခြား Module များနှင့် API သို့မဟုတ် Messaging မှတစ်ဆင့် Integration ပြုလုပ်နိုင်ခြင်း။
 
 ---
 
