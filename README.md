@@ -1,7 +1,7 @@
 # ACE AML Rule Engine – Production-Oriented Architecture Design
 
-**Document Version:** 1.0.0  
-**Architecture Scope:** Rule Engine Only  
+**Document Version:** 1.1.0  
+**Architecture Scope:** Rule Engine + AML Data Ingestion Event Integration  
 **Target Framework:** .NET 8 / C#  
 **Authoring UI:** Blazor Server  
 **API:** ASP.NET Core REST API  
@@ -94,97 +94,124 @@ Trigger Object တစ်ခုသည် မည်သည့် Evaluation Level �
 
 ```mermaid
 flowchart TB
+    subgraph SOURCES["Data Ingestion Sources"]
+        CBS["Core Banking System"]
+        CBSAPI["AML Data Ingestion API"]
+        CSV["CSV Upload / Import UI"]
+        STAGE[("Import Staging Tables")]
+        IMPORT["CSV Import Worker"]
+    end
+
+    subgraph AMLDATA["AML Data Persistence"]
+        TARGET[("AML Core / Managed Data Tables")]
+        OUTBOX[("Transactional Outbox")]
+        META["Metadata Catalog"]
+    end
+
+    subgraph EVENTING["Real-Time Event Publishing"]
+        PUBLISHER["Outbox Publisher (.NET BackgroundService)"]
+        EXCHANGE[["RabbitMQ Exchange"]]
+        EVENTQ[["Rule Change Event Queue"]]
+    end
+
     subgraph AUTHORING["Rule Authoring"]
-        UI["Rule Builder UI<br/>Trigger | Condition | Action"]
+        UI["Rule Builder UI"]
         API["Rule Management API"]
         MGMT["Rule Management Service"]
         VALIDATOR["Rule Validator"]
-        CATALOG["Metadata Catalog"]
         LIBRARY["Condition Library"]
         STORE[("Rule Configuration Store")]
-    end
-
-    subgraph COMPILE["Rule Preparation"]
         COMPILER["Rule Compiler"]
         ARTIFACT[("Compiled Rule Artifact Store")]
     end
 
-    subgraph EVENTING["Trigger Event Sources"]
-        CDC["CDC / Outbox Capture Adapter"]
-        NORMALIZER["Change Event Normalizer"]
+    subgraph SCHEDULED["Scheduled Event Source"]
         SCHEDULER["Rule Scheduler"]
-        BROKER[["RabbitMQ"]]
+        SCHEDULEQ[["Scheduled Execution Queue"]]
     end
 
-    subgraph RUNTIME["Rule Runtime"]
-        CONSUMER["Execution Job Consumer"]
+    subgraph RUNTIME["Shared Rule Runtime"]
+        CONSUMER["Execution Job Consumers"]
+        RESOLVER["Applicable Rule Resolver"]
         ENGINE["Rule Execution Engine"]
         CONTEXT["Evaluation Context Provider"]
         LEDGER[("Execution Ledger")]
+        ACTIONOUT[("Action Command Outbox")]
+        ACTIONPUB["Action Outbox Publisher"]
     end
 
-    subgraph INTEGRATION["External Integration Boundary"]
-        DATA[("AML-Owned Data Tables")]
-        ACTIONOUT["Action Command Publisher"]
-        ALERTCASE["Alert / Case Integration"]
-    end
+    ALERTCASE["Alert / Case Integration"]
+
+    CBS --> CBSAPI
+    CBSAPI --> TARGET
+    CBSAPI --> OUTBOX
+
+    CSV --> STAGE
+    STAGE --> IMPORT
+    IMPORT --> TARGET
+    IMPORT --> OUTBOX
+
+    TARGET -. "Approved object metadata" .-> META
+    OUTBOX --> PUBLISHER
+    PUBLISHER --> EXCHANGE
+    EXCHANGE --> EVENTQ
 
     UI --> API
     API --> MGMT
     MGMT --> VALIDATOR
-    VALIDATOR --> CATALOG
+    VALIDATOR --> META
     VALIDATOR --> LIBRARY
     MGMT --> STORE
     MGMT --> COMPILER
     COMPILER --> ARTIFACT
 
-    DATA --> CDC
-    CDC --> NORMALIZER
-    NORMALIZER --> BROKER
-    SCHEDULER --> BROKER
-
-    BROKER --> CONSUMER
-    CONSUMER --> ENGINE
+    EVENTQ --> CONSUMER
+    SCHEDULER --> SCHEDULEQ
+    SCHEDULEQ --> CONSUMER
+    CONSUMER --> RESOLVER
+    RESOLVER --> ENGINE
     ENGINE --> ARTIFACT
     ENGINE --> CONTEXT
-    CONTEXT --> DATA
+    CONTEXT --> TARGET
     ENGINE --> LEDGER
     ENGINE --> ACTIONOUT
-    ACTIONOUT --> ALERTCASE
+    ACTIONOUT --> ACTIONPUB
+    ACTIONPUB --> ALERTCASE
 ```
 
 #### Diagram Component ရှင်းလင်းချက်
 
 | Component | ဘာအတွက် အသုံးပြုသလဲ |
 |---|---|
-| Rule Builder UI | Trigger၊ Condition၊ Action များကို အသုံးပြုသူက ဖန်တီး/ပြင်ဆင်သည့် UI ဖြစ်သည်။ |
-| Rule Management API | UI မှလာသော Rule Configuration Request များကို လက်ခံပြီး Application Service သို့ ပို့ပေးသည်။ |
-| Rule Management Service | Rule Create၊ Update၊ Version၊ Publish နှင့် Retire လုပ်ငန်းစဉ်များကို စီမံသည်။ |
-| Rule Validator | Rule Structure၊ Field၊ Data Type၊ Trigger နှင့် Business Constraint များကို စစ်ဆေးသည်။ |
-| Metadata Catalog | Rule တွင် အသုံးပြုခွင့်ရှိသော Table/View/Column၊ Data Type နှင့် Evaluation Level Metadata များကို ထိန်းသိမ်းသည်။ |
-| Condition Library | ပြန်လည်အသုံးပြုနိုင်သော Condition Definition နှင့် Version များကို သိမ်းဆည်းသည်။ |
-| Rule Configuration Store | Rule Configuration နှင့် Lifecycle ဆိုင်ရာ အချက်အလက်များကို Persist လုပ်သည်။ |
-| Rule Compiler | Validate ပြီးသော Rule ကို Runtime တွင် လုံခြုံစွာ Execute လုပ်နိုင်သည့် Safe Intermediate Representation သို့ ပြောင်းလဲသည်။ |
-| Compiled Rule Artifact Store | Compile ပြီးသော Immutable Rule Artifact များကို သိမ်းဆည်းပေးသည်။ |
-| CDC / Outbox Capture Adapter | AML Database Change သို့မဟုတ် Transactional Outbox Event များကို ဖမ်းယူသည်။ |
-| Change Event Normalizer | Database-specific Change Format များကို Standard Change Event Contract အဖြစ် ပြောင်းလဲသည်။ |
-| Rule Scheduler | Scheduled Rule များအတွက် သတ်မှတ်ချိန်ရောက်သော Execution Job များ ထုတ်ပေးသည်။ |
-| RabbitMQ | Change Event နှင့် Execution Job များကို Durable Messaging ဖြင့် သက်ဆိုင်ရာ Consumer များထံ ပို့ဆောင်သည်။ |
-| Execution Job Consumer | RabbitMQ မှ Execution Job ကို လက်ခံရယူပြီး Execution Engine သို့ ပေးပို့သည်။ |
-| Rule Execution Engine | Published Rule Artifact ကို အသုံးပြု၍ Trigger၊ Condition နှင့် Action ကို လုပ်ဆောင်သည်။ |
-| Evaluation Context Provider | Rule Evaluation အတွက် လိုအပ်သော AML Data နှင့် Related Data များကို ရယူစုစည်းပေးသည်။ |
-| Execution Ledger | Execution State၊ Result နှင့် Idempotency Record များကို သိမ်းဆည်းသည်။ |
-| AML-Owned Data Tables | AML System က ပိုင်ဆိုင်ထိန်းချုပ်သည့် Core နှင့် Approved Managed Data များကို သိမ်းဆည်းထားသည်။ |
-| Action Command Publisher | Rule Result အပေါ်မူတည်၍ Alert/Case စသည့် External Module များအတွက် Command များ ထုတ်ပေးသည်။ |
-| Alert / Case Integration | Rule Engine မှရရှိသော Command Contract များကို လက်ခံပြီး သက်ဆိုင်ရာ Alert/Case Module နှင့် ချိတ်ဆက်ပေးသည်။ |
+| Core Banking System | Account/Transaction စသည့် Data များကို AML Data Ingestion API သို့ ပေးပို့သည့် Source System ဖြစ်သည်။ |
+| AML Data Ingestion API | Core Banking မှ Data ကို လက်ခံ၊ Authenticate/Validate လုပ်ပြီး AML Database နှင့် Outbox ထဲသို့ Atomic သိမ်းဆည်းသည်။ |
+| CSV Upload / Import UI | CSV File Upload၊ Mapping ရွေးချယ်ခြင်းနှင့် Import Job စတင်ခြင်းကို ဆောင်ရွက်သည်။ |
+| Import Staging Tables | CSV Row များကို Target Table မထည့်မီ ယာယီသိမ်းဆည်းပြီး Validation ပြုလုပ်ရန် အသုံးပြုသည်။ |
+| CSV Import Worker | Valid Row များကို Target Table သို့ Batch အလိုက် Import လုပ်ပြီး သက်ဆိုင်ရာ Outbox Event များ ဖန်တီးသည်။ |
+| AML Core / Managed Data Tables | Rule Engine က စစ်ဆေးမည့် AML Core Data နှင့် Approved Managed Data များကို သိမ်းဆည်းသည်။ |
+| Transactional Outbox | Data Write နှင့် တူညီသော Database Transaction အတွင်း Event Record ကို Atomic သိမ်းဆည်းသည်။ |
+| Metadata Catalog | Trigger Object၊ Evaluation Level၊ Primary Key၊ Operation နှင့် Column Metadata များကို ထိန်းသိမ်းသည်။ |
+| Outbox Publisher | Unpublished Outbox Record များကို ဖတ်ပြီး RabbitMQ သို့ Publish လုပ်သည်။ |
+| RabbitMQ | Real-Time Change Event နှင့် Scheduled Execution Job များကို Durable Queue ဖြင့် ပို့ဆောင်သည်။ |
+| Rule Scheduler | Scheduled Rule များအတွက် သတ်မှတ်ချိန်ရောက်သော Job များ ထုတ်ပေးသည်။ |
+| Rule Execution Job Consumers | Queue မှ Real-Time/Scheduled Job များကို လက်ခံပြီး Runtime သို့ ပေးပို့သည်။ |
+| Applicable Rule Resolver | Event Object၊ Operation၊ Execution Mode၊ Evaluation Level နှင့် Trigger Filter အရ Rule များကို ရွေးချယ်သည်။ |
+| Rule Execution Engine | Published Rule Artifact ကို အသုံးပြု၍ Trigger၊ Condition နှင့် Action ကို Execute လုပ်သည်။ |
+| Evaluation Context Provider | Evaluation Target နှင့် Related Data များကို AML Database မှ ရယူသည်။ |
+| Execution Ledger | Execution State၊ Result နှင့် Idempotency Key များကို သိမ်းဆည်းသည်။ |
+| Action Command Outbox | Rule Result မှ ထွက်လာသော Alert/Case Command များကို ယုံကြည်စိတ်ချစွာ Persist လုပ်သည်။ |
+| Action Outbox Publisher | Action Command များကို External Alert/Case Integration သို့ ပို့ဆောင်သည်။ |
 
-**Flow အဓိပ္ပာယ်:** Rule Authoring မှစ၍ Validation၊ Compilation နှင့် Artifact သိမ်းဆည်းခြင်းကို ဆောင်ရွက်သည်။ Database Change သို့မဟုတ် Schedule မှရရှိသော Job များကို RabbitMQ မှတစ်ဆင့် Runtime သို့ ပို့ပြီး Evaluation ပြုလုပ်ကာ Result နှင့် Action Command များ ထုတ်ပေးသည်။
-
+**Flow အဓိပ္ပာယ်:** Core Banking API နှင့် CSV Import သည် AML Database ထဲသို့ Data သိမ်းဆည်းသည့်အခါ Data Record နှင့် Outbox Event ကို တူညီသော Database Transaction အတွင်းရေးသားသည်။ Outbox Publisher က Event များကို RabbitMQ သို့ ပို့ပြီး Rule Execution Worker များက Shared Rule Execution Engine ဖြင့် Evaluate လုပ်သည်။ Scheduled Rule များသည် Scheduler မှ Job ထုတ်ပေးပြီး Runtime တစ်ခုတည်းကို အသုံးပြုသည်။
 
 ### 3.1 Component Responsibilities
 
 | Component | Responsibility |
 |---|---|
+| AML Data Ingestion API | Core Banking Data ကို လက်ခံ၊ Validate၊ Idempotency စစ်ဆေးပြီး AML Data + Outbox ကို Atomic Persist လုပ်ရန် |
+| CSV Import Worker | Staging မှ Valid Row များကို Batch အလိုက် Target Table + Outbox သို့ Commit လုပ်ရန် |
+| Transactional Outbox | Data Change Event များကို Data Write နှင့် Atomic သိမ်းဆည်းရန် |
+| Outbox Publisher | Outbox Event များကို Publisher Confirm ဖြင့် RabbitMQ သို့ ပို့ရန် |
 | Rule Builder UI | Trigger, Condition, Action ကို ဖန်တီး/ပြင်ဆင်ရန် UI |
 | Rule Management API | Rule Configuration နှင့် Lifecycle ဆိုင်ရာ API များ |
 | Rule Management Service | Rule Create, Update, Version, Publish နှင့် Retire Logic |
@@ -192,14 +219,12 @@ flowchart TB
 | Metadata Catalog | ခွင့်ပြုထားသော Table/View/Column နှင့် Evaluation Level Mapping |
 | Condition Library | Reusable Condition Definition နှင့် Version များ |
 | Rule Compiler | Validated Rule Definition ကို Safe Intermediate Representation အဖြစ် ပြောင်းလဲခြင်း |
-| CDC / Outbox Capture Adapter | AML Database Table Change များကို ဖမ်းယူခြင်း |
-| Change Event Normalizer | Database-specific Change များကို Standard Event အဖြစ် ပြောင်းလဲခြင်း |
 | Rule Scheduler | Scheduled Rule များအတွက် Execution Job ထုတ်ပေးခြင်း |
-| RabbitMQ | Rule Execution Job နှင့် Change Event များကို ပို့ဆောင်ခြင်း |
+| RabbitMQ | Rule Change Event နှင့် Execution Job များကို ပို့ဆောင်ခြင်း |
 | Rule Execution Engine | Trigger, Condition နှင့် Action ကို Execute လုပ်ခြင်း |
 | Evaluation Context Provider | Rule စစ်ဆေးရန် လိုအပ်သည့် AML Data ကို ရယူခြင်း |
 | Execution Ledger | Execution State၊ Idempotency နှင့် Result ကို ထိန်းသိမ်းခြင်း |
-| Action Command Publisher | Alert/Case Integration Command များ ထုတ်ပေးခြင်း |
+| Action Command Outbox/Publisher | Alert/Case Integration Command များကို Reliable Delivery ဖြင့် ပို့ရန် |
 
 ---
 
@@ -368,7 +393,7 @@ Filter Field နှင့် Operator များကို Metadata Catalog န
 **Real-Time**
 
 - Table Change Event ရရှိလာသည့်အခါ သက်ဆိုင်ရာ Rule များကို စစ်ဆေးသည်။
-- CDC သို့မဟုတ် Transactional Outbox မှ Event ရယူသည်။
+- AML Data Ingestion API/CSV Import Worker က ရေးသားထားသော Transactional Outbox မှ Event ရယူသည်။
 - Scheduled Rule များကို Real-Time Event ဖြင့် မလုပ်ဆောင်ရပါ။
 
 **Scheduled**
@@ -491,148 +516,231 @@ Action Tab တွင် Rule Condition ကိုက်ညီပါက ထုတ�
 
 ---
 
-## 5. Real-Time Table Change Capture Architecture
+## 5. Real-Time Event Architecture – API + CSV + Transactional Outbox
 
-Real-Time Rule များအတွက် AML System ၏ Database Table များတွင် ဖြစ်ပေါ်သည့် Change များကို ဖမ်းယူနိုင်သည့် Mechanism လိုအပ်သည်။
+ဤ Project တွင် Core Banking System သည် AML Data Ingestion API မှတစ်ဆင့် Data ပေးပို့မည်ဖြစ်ပြီး CSV Import ကိုလည်း အသုံးပြုမည်ဖြစ်သည်။ ထို့ကြောင့် Database CDC မသုံးဘဲ Application-Level Transactional Outbox ကို Real-Time Event Capture Mechanism အဖြစ် အသုံးပြုမည်။
 
-Rule Engine သည် Database Table ကို အမြဲတမ်း Polling လုပ်နေသည့်ပုံစံထက် Database Change Capture သို့မဟုတ် Transactional Outbox ကို ဦးစားပေးအသုံးပြုသင့်သည်။
+**အဓိက Design:** AML Data Ingestion API သို့မဟုတ် CSV Import Worker က Target Data ကို သိမ်းဆည်းသည့် Database Transaction တစ်ခုတည်းအတွင်း Outbox Event ကိုပါ သိမ်းဆည်းရမည်။ Outbox Publisher သည် ထို Event များကို နောက်ပိုင်းတွင် RabbitMQ သို့ Asynchronous Publish လုပ်မည်။
 
-### 5.1 Recommended Change Capture Options
+### 5.1 Why Transactional Outbox
 
-| Mechanism | အသုံးပြုရန် သင့်လျော်သည့်အခြေအနေ | အားသာချက် | ကန့်သတ်ချက် |
-|---|---|---|---|
-| Database CDC | Table-level INSERT/UPDATE/DELETE Change များကို ဖမ်းယူရန် | Transaction Log အခြေခံ၊ Change များကို အစဉ်လိုက် ဖတ်နိုင် | Database-specific Setup နှင့် Retention စီမံရန်လို |
-| Transactional Outbox | Source Application ကို ပြင်ဆင်နိုင်ပြီး Business Event ထုတ်နိုင်သည့်အခါ | Business Meaning ပါဝင်ပြီး Transaction နှင့် Atomic ဖြစ်နိုင် | Source Application တွင် Outbox Write ထည့်သွင်းရန်လို |
-| Change Tracking | Current Row ကို ပြန်ဖတ်ရုံဖြင့် လုံလောက်သည့်အခါ | Lightweight ဖြစ်နိုင် | Full Before/After Image မရနိုင်၊ Delete Handling သီးခြားလို |
-| Polling | CDC/Outbox မရနိုင်သည့်အခါ Fallback | ရိုးရှင်းပြီး Database အများစုတွင် လုပ်နိုင် | Latency မြင့်နိုင်၊ Load ပိုများနိုင်၊ Miss/Duplicate Handling ခက်ခဲနိုင် |
+| Mechanism | ဤ Architecture တွင် အသုံးပြုမှု | အကြောင်းပြချက် |
+|---|---|---|
+| Transactional Outbox | **ရွေးချယ်ထားသော Primary Mechanism** | API/Import Application က Data Write နှင့် Event Write ကို တူညီသော Transaction အတွင်း Atomic လုပ်နိုင်သည်။ |
+| Database CDC | မသုံးပါ | Application က Event ကို တိတိကျကျ ဖန်တီးနိုင်သောကြောင့် Generic DB Log Capture မလိုအပ်ပါ။ |
+| Change Tracking | မသုံးပါ | Application Event ကို Outbox မှ တိုက်ရိုက်ရရှိနိုင်သည်။ |
+| Polling Target Tables | Real-Time Trigger အတွက် မသုံးပါ | Latency၊ Database Load နှင့် Duplicate/Missed Detection ပြဿနာများ ရှိနိုင်သည်။ |
 
-**အကြံပြုချက်**
+**သတိပြုရန်:** Transactional Outbox သည် AML Data Ingestion API သို့မဟုတ် CSV Import Worker မှတစ်ဆင့် ဝင်လာသော Write များအတွက်သာ Event ထုတ်ပေးနိုင်သည်။ အခြား Application တစ်ခုက AML Target Table ကို Direct Database Write လုပ်ပြီး Outbox မရေးပါက Rule Engine သည် ထို Change ကို အလိုအလျောက် မသိနိုင်ပါ။ ထို့ကြောင့် သက်ဆိုင်ရာ Write Path အားလုံးကို Ingestion Service/Import Service မှတစ်ဆင့် ဖြတ်သန်းစေရမည်။
 
-- Generic Table Change များကို ဖမ်းယူရန် Database CDC ကို ဦးစားပေးပါ။
-- Source Application ကို ပြင်ဆင်နိုင်ပြီး Business Event ၏ အဓိပ္ပာယ်ကို တိကျစွာ ထိန်းချုပ်လိုပါက Transactional Outbox ကို ဦးစားပေးပါ။
-- SQL Server အသုံးပြုပါက SQL Server CDC ကို အသုံးပြုနိုင်ပြီး Debezium SQL Server Connector ကဲ့သို့ CDC Adapter ဖြင့် ဖတ်ယူနိုင်သည်။ ထို့နောက် Normalized Event ကို RabbitMQ သို့ Publish လုပ်နိုင်သည်။
-- SQL Server Change Tracking သည် Before/After Image မလိုအပ်ဘဲ Current Row ပြန်ဖတ်နိုင်သည့် Use Case များတွင်သာ သင့်လျော်သည်။
-- Polling ကို Low-Latency Real-Time အတွက် ပထမဦးစားပေး Mechanism အဖြစ် မသုံးသင့်ပါ။
+### 5.2 Core Banking API Ingestion Flow
 
-### 5.2 Real-Time Change Capture Flow
+```mermaid
+sequenceDiagram
+    participant CBS as Core Banking System
+    participant API as AML Data Ingestion API
+    participant DB as AML Database
+    participant OB as OutboxEvents
+    participant PUB as Outbox Publisher
+    participant MQ as RabbitMQ
+    participant W as Rule Execution Worker
+    participant RE as Rule Execution Engine
+
+    CBS->>API: POST Account/Transaction Data
+    API->>API: Authenticate + Validate + Idempotency Check
+    API->>DB: Begin Transaction
+    API->>DB: INSERT or UPDATE Target Record
+    API->>OB: INSERT DataObjectChanged Event
+    API->>DB: Commit Transaction
+    API-->>CBS: 202 Accepted + IngestionId
+    PUB->>OB: Read unpublished events
+    PUB->>MQ: Publish persistent message
+    MQ-->>PUB: Publisher Confirm
+    PUB->>OB: Mark event Published
+    W->>MQ: Consume event
+    W->>RE: Evaluate applicable rules
+```
+
+#### API Ingestion Flow ရှင်းလင်းချက်
+
+1. Core Banking သည် Account/Transaction Data ကို AML Data Ingestion API သို့ ပေးပို့သည်။
+2. API သည် Authentication၊ Schema Validation၊ Business Validation နှင့် Idempotency စစ်ဆေးသည်။
+3. Database Transaction စတင်ပြီး Target Table ထဲသို့ INSERT သို့မဟုတ် UPDATE လုပ်သည်။
+4. တူညီသော Transaction အတွင်း Outbox Event တစ်ခုကို INSERT လုပ်သည်။
+5. Commit အောင်မြင်မှသာ API က `202 Accepted` နှင့် Ingestion ID ကို ပြန်ပေးသည်။
+6. Outbox Publisher က Unpublished Event များကို ဖတ်ပြီး RabbitMQ သို့ Publish လုပ်သည်။
+7. Publisher Confirm ရရှိပြီးမှ Outbox Record ကို Published အဖြစ် Mark လုပ်သည်။
+8. Rule Execution Worker က Event ကို Consume လုပ်ပြီး Applicable Rule များကို Execute လုပ်သည်။
+
+**Atomicity အရေးကြီးချက်:** Target Data Commit ဖြစ်ပြီး Outbox Event မရေးနိုင်သည့် အခြေအနေ မဖြစ်စေရန် Data နှင့် Outbox ကို တူညီသော Local Database Transaction အတွင်း သိမ်းရမည်။
+
+### 5.3 CSV Import Event Flow
 
 ```mermaid
 flowchart TB
-    DB[("AML-Owned Database")]
-    CAPTURE["CDC / Outbox Capture Adapter"]
-    CHECKPOINT[("Capture Checkpoint")]
-    NORMALIZER["Change Event Normalizer"]
-    EXCHANGE[["RabbitMQ Exchange"]]
-    QUEUE[["Rule Change Event Queue"]]
-    MATCHER["Applicable Rule Resolver"]
-    ENGINE["Rule Execution Engine"]
-    LEDGER[("Execution Ledger")]
-    ACTION["Action Command Publisher"]
-
-    DB --> CAPTURE
-    CAPTURE --> CHECKPOINT
-    CAPTURE --> NORMALIZER
-    NORMALIZER --> EXCHANGE
-    EXCHANGE --> QUEUE
-    QUEUE --> MATCHER
-    MATCHER --> ENGINE
-    ENGINE --> LEDGER
-    ENGINE --> ACTION
+    A["Upload CSV"] --> B["Create Import Job"]
+    B --> C["Validate File / Header"]
+    C --> D[("Staging Tables")]
+    D --> E["Validate Rows / Relationships"]
+    E --> F{"Valid Rows?"}
+    F -- "No valid rows" --> X["Reject / Error Report"]
+    F -- "Valid or Partial" --> G["CSV Import Worker"]
+    G --> T[("Target AML Tables")]
+    G --> O[("Transactional Outbox")]
+    T --> CMT["Commit each bounded batch"]
+    O --> CMT
+    CMT --> P["Outbox Publisher"]
+    P --> MQ[["RabbitMQ"]]
+    MQ --> W["Rule Execution Workers"]
+    W --> R["Rule Execution Engine"]
+    R --> Z["Execution Ledger"]
 ```
 
-#### Diagram Component ရှင်းလင်းချက်
+CSV Import အတွက် လုပ်ဆောင်ပုံ -
 
-| Component | ဘာအတွက် အသုံးပြုသလဲ |
+1. CSV ကို Import Job အဖြစ် လက်ခံပြီး Staging Table ထဲသို့ Load လုပ်ရန်။
+2. Header၊ Data Type၊ Required Field၊ Duplicate Key နှင့် Relationship များကို Validate လုပ်ရန်။
+3. Valid Row များကိုသာ Target Table သို့ Import လုပ်ရန်။
+4. INSERT ဖြစ်ပါက `INSERT` Event၊ Existing Record ပြင်ဆင်ပါက `UPDATE` Event ဖန်တီးရန်။
+5. Target Row နှင့် Outbox Event ကို တူညီသော Batch Transaction အတွင်း Commit လုပ်ရန်။
+6. Batch Commit ပြီးနောက် Outbox Publisher က Event များကို RabbitMQ သို့ ပို့ရန်။
+7. Invalid Row များကို Error Report ထဲတွင် ထားပြီး Event မထုတ်ရန်။
+
+**Large CSV Import:** Row အားလုံးကို Transaction တစ်ခုတည်းတွင် မသိမ်းသင့်ပါ။ သတ်မှတ်ထားသော Batch Size ဖြင့် Target Data နှင့် Outbox Event များကို တစ်သုတ်ချင်း Atomic Commit လုပ်ရမည်။ Row တစ်ခုချင်းစီအတွက် Event ထုတ်မည်လား၊ Batch Event ထုတ်ပြီး Worker က Record Key များကို Fan-out လုပ်မည်လားဆိုသည်ကို Throughput Test အပေါ်မူတည်၍ ဆုံးဖြတ်နိုင်သည်။ Rule တစ်ခုချင်းစီ၏ Evaluation Target ကို ခွဲခြားလိုအပ်ပါက Record-Level Event များကို ဦးစားပေးသည်။
+
+### 5.4 Import Evaluation Policy
+
+CSV Import အားလုံးကို Live Real-Time Event အဖြစ် အလိုအလျောက် သတ်မှတ်ခြင်း မပြုသင့်ပါ။ Historical Data ကို Import လုပ်သည့်အခါ Rule အားလုံးကို Live Event အဖြစ် Run လုပ်ခြင်းသည် Alert အများအပြား မလိုအပ်ဘဲ ဖန်တီးနိုင်သည်။
+
+Import Job တွင် အောက်ပါ Evaluation Policy ကို သတ်မှတ်ရန် အကြံပြုသည်။
+
+| Import Evaluation Mode | လုပ်ဆောင်ပုံ |
 |---|---|
-| AML-Owned Database | CDC ဖမ်းယူမည့် AML Database Table များနှင့် Source Data များကို ပိုင်ဆိုင်သည့် Database ဖြစ်သည်။ |
-| CDC / Outbox Capture Adapter | Database Change Log သို့မဟုတ် Outbox မှ Change များကို ဖတ်ယူသည်။ |
-| Capture Checkpoint | နောက်ဆုံးဖတ်ယူပြီးသော Log Position/Offset ကို သိမ်းဆည်းပြီး Restart ဖြစ်ပါက ဆက်လက်ဖတ်ယူနိုင်စေသည်။ |
-| Change Event Normalizer | Database-specific Change များကို Standard Event Contract အဖြစ် ပြောင်းလဲသည်။ |
-| RabbitMQ Exchange | Routing Rule အရ Message ကို သက်ဆိုင်ရာ Queue များသို့ ဖြန့်ဝေသည်။ |
-| Rule Change Event Queue | Rule Engine က စားသုံးရန် Change Event များကို Durable အဖြစ် သိမ်းဆည်းထားသည်။ |
-| Applicable Rule Resolver | Event ၏ Table၊ Operation နှင့် Metadata ကို အခြေခံ၍ သက်ဆိုင်ရာ Published Rule များကို ရှာဖွေသည်။ |
-| Rule Execution Engine | ရွေးချယ်ထားသော Rule များကို Evaluate လုပ်သည်။ |
-| Execution Ledger | Execution နှင့် Idempotency Result များကို မှတ်တမ်းတင်သည်။ |
-| Action Command Publisher | Evaluation Result အရ Action Command များကို ထုတ်ပေးသည်။ |
+| `EvaluateAsRealTime` | Import လုပ်သော INSERT/UPDATE Row များအတွက် သက်ဆိုင်ရာ Real-Time Rule များကို Run လုပ်ရန် |
+| `HistoricalBatchReview` | Real-Time Event မထုတ်ဘဲ သတ်မှတ်ထားသော Scheduled/Batch Review Process ဖြင့် စစ်ဆေးရန် |
+| `ImportOnly` | Data Import သာလုပ်ပြီး Rule Evaluation မလုပ်ရန် |
 
-**Flow အဓိပ္ပာယ်:** Database Change ကို Capture လုပ်ပြီး Checkpoint ထိန်းသိမ်းကာ Standard Event အဖြစ် Normalize လုပ်သည်။ RabbitMQ မှတစ်ဆင့် Rule Resolver နှင့် Execution Engine သို့ ရောက်ရှိပြီး Result ကို Ledger တွင် မှတ်တမ်းတင်ကာ လိုအပ်သော Action Command ထုတ်ပေးသည်။
+Import Mode၊ Import Job ID၊ Operator၊ Import Timestamp နှင့် Evaluation Policy ကို Audit လုပ်ထားရမည်။ Policy အရ Event မထုတ်ရသည့် Import များကို နောက်မှ Batch Review လုပ်မည်ဆိုပါက Batch Job ID နှင့် Result ကို သီးခြား Trace လုပ်နိုင်ရမည်။
 
+### 5.5 Transactional Outbox Publisher Responsibilities
 
-### 5.3 Change Capture Responsibilities
+Outbox Publisher ကို .NET `BackgroundService` အဖြစ် တည်ဆောက်နိုင်သည်။
 
-Capture Adapter သည် အောက်ပါအချက်များကို တာဝန်ယူရမည်။
+- `PublishedAt IS NULL` သို့မဟုတ် Pending Status ရှိသော Outbox Record များကို Batch အလိုက် ဖတ်ရန်။
+- Multiple Publisher Instance များအတွက် Row Claiming/Lease သို့မဟုတ် Database Locking အသုံးပြုရန်။
+- RabbitMQ သို့ Persistent Message အဖြစ် Publish လုပ်ရန်။
+- Publisher Confirm ရရှိပြီးမှသာ Outbox Record ကို Published အဖြစ် Mark လုပ်ရန်။
+- Temporary Failure ဖြစ်ပါက Exponential Backoff ဖြင့် Retry လုပ်ရန်။
+- Retry အကြိမ်ရေကုန်ဆုံးပါက Dead-Letter/Quarantine Policy အသုံးပြုရန်။
+- Publish Failure၊ Oldest Pending Age၊ Retry Count နှင့် Queue Lag များကို Monitor လုပ်ရန်။
+- Event Schema Version ကို ထိန်းသိမ်းပြီး Consumer Compatibility စစ်ဆေးရန်။
 
-1. Metadata Catalog တွင် Real-Time Enabled လုပ်ထားသော Table များကိုသာ Monitor လုပ်ရန်။
-2. Database Change Log သို့မဟုတ် Outbox မှ Change များကို ဖတ်ရန်။
-3. Last Processed Position/Offset ကို Persistent Checkpoint အဖြစ် သိမ်းရန်။
-4. Database-specific Change Format ကို Standard Event အဖြစ် ပြောင်းရန်။
-5. RabbitMQ သို့ Publish လုပ်ပြီး Publisher Confirm ရရှိမှသာ Checkpoint Advance လုပ်ရန်။
-6. Temporary Failure ဖြစ်ပါက Retry ပြုလုပ်ရန်။
-7. Poison Message များကို Dead-Letter Queue သို့ ပို့ရန်။
-8. Schema Change ဖြစ်ပါက Compatibility Validation ပြုလုပ်ရန်။
+**Duplicate Delivery:** RabbitMQ Publish အောင်မြင်ပြီး Outbox ကို Published မလုပ်ရသေးခင် Publisher Crash ဖြစ်နိုင်သည်။ Restart ပြီးနောက် Event ကို ထပ်မံ Publish လုပ်နိုင်သဖြင့် Consumer ဘက်တွင် Idempotency မဖြစ်မနေ လိုအပ်သည်။ ဤ Design သည် Exactly-Once မဟုတ်ဘဲ At-Least-Once Delivery + Idempotent Consumer ကို အသုံးပြုသည်။
 
-Checkpoint ကို Publish မလုပ်မီ Advance လုပ်ပါက Event ပျောက်ဆုံးနိုင်သည်။ ထို့ကြောင့် Publish Confirmation နှင့် Checkpoint Update အစီအစဉ်ကို သေချာစီမံရမည်။ Crash Window ကြောင့် Duplicate Publish ဖြစ်နိုင်သဖြင့် Consumer Idempotency ကို မဖြစ်မနေ ထည့်သွင်းရမည်။
+### 5.6 Outbox Event Data Model
 
-### 5.4 Standard Change Event Contract
+အကြံပြုထားသော Logical Schema -
+
+```sql
+CREATE TABLE OutboxEvents
+(
+    Id              BIGINT IDENTITY(1,1) PRIMARY KEY,
+    EventId         UNIQUEIDENTIFIER NOT NULL,
+    EventType       NVARCHAR(100) NOT NULL,
+    SchemaVersion   INT NOT NULL,
+    SourceSystem    NVARCHAR(100) NOT NULL,
+    SourceObject    NVARCHAR(200) NOT NULL,
+    Operation       NVARCHAR(20) NOT NULL,
+    RecordKey       NVARCHAR(500) NOT NULL,
+    Payload         NVARCHAR(MAX) NULL,
+    CorrelationId   NVARCHAR(100) NULL,
+    CreatedAtUtc    DATETIME2 NOT NULL,
+    PublishedAtUtc  DATETIME2 NULL,
+    Status          NVARCHAR(30) NOT NULL,
+    RetryCount      INT NOT NULL DEFAULT 0,
+    NextRetryAtUtc  DATETIME2 NULL,
+    LastError       NVARCHAR(2000) NULL,
+    CONSTRAINT UQ_OutboxEvents_EventId UNIQUE (EventId)
+);
+
+CREATE INDEX IX_OutboxEvents_Pending
+ON OutboxEvents(Status, NextRetryAtUtc, Id)
+WHERE PublishedAtUtc IS NULL;
+```
+
+Database Engine အလိုက် Filtered Index၊ Lock Hint နှင့် Identity Syntax များကို ပြင်ဆင်ရမည်။ `Payload` တွင် PII အပြည့်အစုံထည့်ခြင်းထက် Event Envelope နှင့် Record Key ကိုသာ ထည့်ပြီး Worker က AML Database မှ လိုအပ်သည့် Data ကို ပြန်ဖတ်ခြင်းကို ဦးစားပေးသည်။
+
+### 5.7 Standard Data Change Event Contract
 
 ```json
 {
-  "eventId": "01JEXAMPLE8Y6T2K3M4N5P6Q7R8S",
+  "eventId": "7f0f3a1e-6c24-4d5e-8b11-123456789abc",
   "eventType": "DataObjectChanged",
   "schemaVersion": 1,
-  "source": "AML_DATABASE",
-  "sourceSchema": "dbo",
-  "sourceTable": "Accounts",
-  "operation": "UPDATE",
-  "primaryKey": {
+  "sourceSystem": "CORE_BANKING",
+  "sourceObject": "Accounts",
+  "operation": "INSERT",
+  "recordKey": {
     "AccountId": "ACC-10001"
   },
   "changedColumns": [
-    "Status",
-    "RiskLevel"
+    "AccountId",
+    "CustomerId",
+    "Status"
   ],
-  "before": {
-    "Status": "Pending",
-    "RiskLevel": "Low"
-  },
-  "after": {
-    "Status": "Active",
-    "RiskLevel": "High"
-  },
-  "commitTimestampUtc": "2026-12-07T10:15:30Z",
-  "correlationId": "corr-12345"
+  "before": null,
+  "after": null,
+  "evaluationPolicy": "EvaluateAsRealTime",
+  "importJobId": null,
+  "correlationId": "corr-12345",
+  "occurredAtUtc": "2026-12-08T03:00:00Z"
 }
 ```
 
-Event Contract ဆိုင်ရာ စည်းမျဉ်းများ -
+Contract Rules -
 
 - `eventId` သည် Unique ဖြစ်ရမည်။
-- `operation` သည် INSERT, UPDATE, DELETE တို့အနက် တစ်ခုဖြစ်ရမည်။
-- `primaryKey` သည် Row ကို သီးခြားသတ်မှတ်နိုင်ရမည်။
-- `changedColumns` တွင် ပြောင်းလဲသည့် Column များသာ ပါဝင်ရမည်။
-- `before` နှင့် `after` Image များသည် Capture Mechanism က ပံ့ပိုးသည့်အခါသာ ပါဝင်ရမည်။
-- `commitTimestampUtc` သည် Source Commit Time ကို ကိုယ်စားပြုရမည်။
-- မလိုအပ်သော PII/Sensitive Data များကို Event ထဲသို့ မထည့်ရပါ။
-- Event Contract ပြောင်းလဲပါက `schemaVersion` ကို တိုးမြှင့်ရမည်။
+- `operation` သည် `INSERT`, `UPDATE`, `DELETE` တို့အနက် တစ်ခုဖြစ်ရမည်။
+- `recordKey` သည် Evaluation Target ကို သီးခြားသတ်မှတ်နိုင်ရမည်။
+- `changedColumns` သည် Application က သိရှိထားသော ပြောင်းလဲသည့် Column များကိုသာ ထည့်ရမည်။
+- `before`/`after` ကို လိုအပ်ပြီး ခွင့်ပြုထားသည့်အခါသာ ထည့်ရန်။ Sensitive Data များကို မထည့်ရ။
+- `evaluationPolicy` ဖြင့် Import Event ကို Run လုပ်မည်/မလုပ်မည် ဆုံးဖြတ်နိုင်ရမည်။
+- `importJobId` သည် CSV Import မှလာသော Event များကို Trace လုပ်ရန် အသုံးပြုရမည်။
+- `schemaVersion` ပြောင်းလဲပါက Consumer Compatibility ကို စစ်ဆေးရမည်။
 
-### 5.5 Rule Matching
+### 5.8 INSERT / UPDATE / DELETE Semantics
 
-Change Event ရရှိလာသည့်အခါ Rule Engine သည် အောက်ပါအချက်များနှင့် ကိုက်ညီသည့် Published Rule များကိုသာ ရွေးချယ်ရမည်။
+| Source Operation | Outbox Event | Rule Trigger Operation |
+|---|---|---|
+| Core Banking API မှ Record အသစ် | INSERT | INSERT ကို Subscribe လုပ်ထားသော Real-Time Rule များသာ |
+| Core Banking API မှ Record ပြင်ဆင် | UPDATE | UPDATE ကို Subscribe လုပ်ထားသော Real-Time Rule များသာ |
+| CSV မှ Record အသစ် | INSERT | Import Evaluation Policy ခွင့်ပြုပါက INSERT Rule များ |
+| CSV မှ Existing Record ပြင်ဆင် | UPDATE | Import Evaluation Policy ခွင့်ပြုပါက UPDATE Rule များ |
+| Record ဖျက်ခြင်း | DELETE | DELETE ကို Subscribe လုပ်ထားသော Rule များသာ |
 
-- Rule သည် Active/Published ဖြစ်ရမည်။
-- Rule Execution Mode သည် Real-Time ဖြစ်ရမည်။
-- Rule Trigger Object သည် Event ၏ Source Table Mapping နှင့် ကိုက်ညီရမည်။
-- Evaluation Level သည် Trigger Object Metadata နှင့် ကိုက်ညီရမည်။
-- Event Operation သည် Rule ၏ Supported Trigger Operation နှင့် ကိုက်ညီရမည်။
+Rule ၏ Trigger Operation သည် Event ထုတ်ပေးသည့် Mechanism မဟုတ်ပါ။ ၎င်းသည် ရရှိလာသော Event များထဲမှ မည်သည့် Operation ကို Rule က လက်ခံမည်ကို သတ်မှတ်သည့် Filter ဖြစ်သည်။
+
+ဥပမာ `Accounts` အတွက် `UPDATE` သတ်မှတ်ထားသော Rule သည် Account အသစ် `INSERT` ဖြစ်သည့်အခါ မလုပ်ဆောင်ပါ။ New Account ကို စစ်ဆေးလိုပါက သီးခြား `INSERT` Rule တစ်ခု ဖန်တီးရမည်။
+
+### 5.9 Applicable Rule Matching
+
+Event ရရှိလာသည့်အခါ အောက်ပါအချက်များအားလုံး ကိုက်ညီသည့် Published Rule များကိုသာ ရွေးချယ်ရမည်။
+
+- Rule သည် Published/Active ဖြစ်ရမည်။
+- `ExecutionMode = RealTime` ဖြစ်ရမည်။
+- Trigger Object သည် Event Source Object နှင့် Metadata Mapping အရ ကိုက်ညီရမည်။
+- Evaluation Level သည် Object Metadata နှင့် ကိုက်ညီရမည်။
+- Event Operation သည် Rule Trigger Operation နှင့် ကိုက်ညီရမည်။
+- Event Evaluation Policy သည် Rule Execution ကို ခွင့်ပြုရမည်။
 - Trigger Filter သည် ကိုက်ညီရမည်။
 
-Rule တစ်ခုသည် Scheduled Mode ဖြစ်ပါက Table Change Event ကြောင့် Execute မဖြစ်ရပါ။
+Scheduled Rule များကို Real-Time Event ဖြင့် Execute မလုပ်ရပါ။
 
-### 5.6 Consistency Considerations
+### 5.10 Transaction Consistency and Limitations
 
-CDC သည် Source Database Transaction ပြီးဆုံးပြီးနောက် Change ကို Asynchronous ဖတ်ယူခြင်းဖြစ်သောကြောင့် Eventual Consistency ဖြစ်သည်။ CDC ကို အသုံးပြုခြင်းသည် Source Transaction အတွင်း Rule ဆုံးဖြတ်ချက် ပြီးဆုံးကြောင်း မဆိုလိုပါ။
+Transactional Outbox သည် AML Database ထဲရှိ Target Data နှင့် Event Record ကို Atomic ဖြစ်စေသည်။ သို့သော် RabbitMQ Publish နှင့် Rule Evaluation သည် Asynchronous ဖြစ်သောကြောင့် Rule Result သည် Data Commit ပြီးချင်း ချက်ချင်းရမည်ဟု အာမမခံပါ။
 
-တူညီသော Database Transaction အတွင်း ချက်ချင်းဆုံးဖြတ်ချက် လိုအပ်ပါက Synchronous Application Integration သို့မဟုတ် သတ်မှတ်ထားသော Synchronous Validation API ကို စဉ်းစားရမည်။ Transactional Outbox သည် Event ကို Source Transaction နှင့် Atomic ဖြစ်စေနိုင်သော်လည်း Outbox Event ကို Broker သို့ ပို့ခြင်းသည် ပုံမှန်အားဖြင့် Asynchronous ဖြစ်နေဆဲဖြစ်သည်။
+Core Banking Transaction ကို AML Rule Result မရမချင်း ခွင့်မပြုလိုသည့် Business Requirement ရှိပါက သီးခြား Synchronous Evaluation API/Decision Flow လိုအပ်သည်။ Outbox Event ကို အသုံးပြုသည့် Flow သည် Post-Commit Asynchronous Evaluation ဖြစ်သည်။
 
 ---
 
@@ -719,7 +827,7 @@ flowchart TB
 
 | Component / Step | ဘာအတွက် အသုံးပြုသလဲ |
 |---|---|
-| Real-Time Change Event | CDC/Outbox မှရရှိလာသော Database Change အခြေပြု Execution Request ဖြစ်သည်။ |
+| Real-Time Change Event | AML Data Ingestion API/CSV Import Worker မှ Outbox ထုတ်ပေးသော Data Change အခြေပြု Execution Request ဖြစ်သည်။ |
 | Scheduled Execution Job | Scheduler က သတ်မှတ်ချိန်ရောက်၍ ထုတ်ပေးသော Execution Request ဖြစ်သည်။ |
 | Manual/API Invocation | User သို့မဟုတ် External System က API မှတစ်ဆင့် တောင်းဆိုသော Execution Request ဖြစ်သည်။ |
 | RabbitMQ / Execution Queue | Execution Request အမျိုးအစားအားလုံးကို Worker များထံ ပို့ဆောင်ရန် Queue ဖြစ်သည်။ |
@@ -941,7 +1049,7 @@ Rule Engine တွင် Data Ownership ကို အောက်ပါအတိ
 | Condition Library | Reusable Condition Definition နှင့် Version | Rule Lifecycle |
 | Metadata Catalog | Allowed Object/Column Metadata နှင့် Level Mapping | AML Business Data |
 | Execution Context | Execution Ledger, Idempotency, Result | Rule Authoring Definition |
-| Change Capture | Capture Checkpoint နှင့် Event Offset | Source Business Record |
+| Ingestion Eventing | Outbox Event၊ Publish State၊ Retry နှင့် Delivery Metadata | AML Business Record ၏ Ownership |
 | Action Integration | Outgoing Command နှင့် Delivery State | Alert/Case Record နှင့် Lifecycle |
 
 ### 10.1 Aggregate Boundaries
@@ -1008,7 +1116,9 @@ Metadata Catalog သည် Approved Database Object များ၏ Metadata က
 | CompiledRuleArtifacts | Compiled IR နှင့် Artifact Hash |
 | RuleSchedules | Scheduled Rule Definition နှင့် Next Run |
 | ScheduleRuns | Scheduler Run/Lease Record |
-| ChangeCaptureCheckpoints | CDC/Outbox Position |
+| OutboxEvents | Data Change Event၊ Publish State၊ Retry နှင့် Delivery Metadata |
+| IngestionRequests | Core Banking API Idempotency နှင့် Request Tracking |
+| IngestionBatches | CSV/API Batch Commit နှင့် Processing State |
 | RuleExecutionLedger | Execution State နှင့် Result |
 | RuleExecutionIdempotency | Idempotency Key နှင့် Unique Mapping |
 | IntegrationOutbox | Action Command/Event များ |
@@ -1021,7 +1131,9 @@ Metadata Catalog သည် Approved Database Object များ၏ Metadata က
 - Condition Version များကိုလည်း Immutable ထားရမည်။
 - Execution Ledger ကို Rule Configuration Table များနှင့် Logical Boundary ခွဲထားရမည်။
 - Idempotency Key အပေါ် Unique Constraint ထားရမည်။
-- CDC Checkpoint ကို Durable Storage တွင် သိမ်းရမည်။
+- Outbox Event ကို Target Data နှင့် တူညီသော Database Transaction အတွင်း သိမ်းရမည်။
+- Outbox Publisher သည် Publisher Confirm မရမချင်း Event ကို Published ဟု မသတ်မှတ်ရ။
+- Consumer သည် Event ID အပေါ် Idempotent ဖြစ်ရမည်။
 - Outbox Record နှင့် သက်ဆိုင်ရာ Execution Result ကို တတ်နိုင်သမျှ တူညီသော Local Transaction အတွင်း Commit လုပ်ရမည်။
 - Audit Log ကို Append-Only ပုံစံဖြင့် ထိန်းသိမ်းရန် အကြံပြုသည်။
 
@@ -1213,6 +1325,38 @@ flowchart LR
 - Import အောင်မြင်ပြီးမှသာ Target Object ကို Rule Metadata Catalog တွင် Available လုပ်ရန်။
 - CSV File များကို Encryption ဖြင့် Temporary Storage တွင် ထိန်းသိမ်းပြီး Retention ပြည့်လျှင် ဖယ်ရှားရန်။
 
+### 12.6A CSV Import and Transactional Outbox Integration
+
+CSV Import Worker သည် Rule Engine အတွက် Event Source တစ်ခုလည်း ဖြစ်သည်။ ထို့ကြောင့် Import Worker က Target Table သို့ Data ထည့်သွင်း/ပြင်ဆင်သည့်အခါ Outbox Event ကိုပါ တစ်ပြိုင်နက် ဖန်တီးရမည်။
+
+```mermaid
+sequenceDiagram
+    participant UI as Import UI
+    participant IW as CSV Import Worker
+    participant DB as AML Database
+    participant T as Target Table
+    participant O as OutboxEvents
+    participant P as Outbox Publisher
+    participant MQ as RabbitMQ
+
+    UI->>IW: Start Import Job + Evaluation Mode
+    IW->>DB: Begin batch transaction
+    IW->>T: Insert/Update valid rows
+    IW->>O: Insert matching INSERT/UPDATE events
+    IW->>DB: Commit batch
+    P->>O: Claim pending events
+    P->>MQ: Publish events
+    MQ-->>P: Publisher Confirm
+    P->>O: Mark Published
+```
+
+- Target Table ထဲသို့ အောင်မြင်စွာ Commit ဖြစ်သော Row များအတွက်သာ Event ထုတ်ရမည်။
+- Rejected Row များအတွက် Rule Change Event မထုတ်ရပါ။
+- Batch တစ်ခု၏ Target Data နှင့် Outbox Event များကို တူညီသော Transaction အတွင်း Commit လုပ်ရမည်။
+- Import Retry ဖြစ်ပါက Import Job ID၊ Row Key နှင့် Idempotency Key ဖြင့် Duplicate Insert/Event မဖြစ်စေရ။
+- `HistoricalBatchReview` နှင့် `ImportOnly` Mode များတွင် Real-Time Event ထုတ်မထုတ်ကို Import Policy က ထိန်းချုပ်ရမည်။
+- Managed Table တစ်ခုကို Rule-Available ဖြစ်စေရန် Metadata Registration/Approval ပြီးရမည်။ Event ထုတ်နိုင်ခြင်းနှင့် Rule Builder တွင် Object ရွေးချယ်နိုင်ခြင်းသည် သီးခြားအခြေအနေများဖြစ်သည်။
+
 ### 12.7 Mapping Metadata Integration with Rule Builder
 
 Mapping UI မှ ဖန်တီးထားသော Table၊ Column နှင့် Relationship များကို Rule Metadata Catalog သို့ Register လုပ်ရမည်။ Catalog တွင် Logical Object ID၊ Physical Table Mapping၊ Mapping Version၊ Evaluation Level Compatibility၊ Primary Key၊ Column Data Type၊ Sensitive Field Flag၊ Relationship နှင့် Import Availability ပါဝင်ရမည်။
@@ -1352,6 +1496,54 @@ API သည် Rule Management နှင့် Rule Invocation အတွက်သ
 | GET | `/api/conditions` | Existing Condition များ |
 | GET | `/api/conditions/{conditionId}/versions` | Condition Version များ |
 
+### 12.3A Core Banking Data Ingestion Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/ingestion/accounts` | Account Data ကို AML Database သို့ Ingest လုပ်ရန် |
+| PUT | `/api/ingestion/accounts/{accountId}` | Account Data ကို Update/Upsert လုပ်ရန် |
+| POST | `/api/ingestion/transactions` | Transaction Data ကို Ingest လုပ်ရန် |
+| POST | `/api/ingestion/batches` | Core Banking မှ Batch Data ပေးပို့ရန် |
+| GET | `/api/ingestion/requests/{requestId}` | Ingestion Request Status ရယူရန် |
+
+**API Contract Requirements**
+
+- Core Banking Request တိုင်းတွင် `Idempotency-Key` သို့မဟုတ် သီးခြား Source Request ID ပါဝင်ရမည်။
+- API သည် Authentication/Authorization၊ Schema Validation နှင့် Business Validation ပြုလုပ်ရမည်။
+- Data Record နှင့် Outbox Event ကို တူညီသော Database Transaction အတွင်း Persist လုပ်ရမည်။
+- Commit အောင်မြင်ပြီးနောက် `202 Accepted` နှင့် `ingestionId` ကို ပြန်ပေးနိုင်သည်။
+- Duplicate Request ရောက်လာပါက တူညီသော Request ကို ထပ်မံ Insert မလုပ်ဘဲ ယခင် Result ကို ပြန်ပေးရမည်။
+- `202 Accepted` သည် Data Ingestion Commit အောင်မြင်ခြင်းကို ဆိုလိုပြီး Rule Evaluation ပြီးဆုံးခြင်းကို မဆိုလိုပါ။
+
+Request Example:
+
+```json
+{
+  "sourceSystem": "CORE_BANKING",
+  "sourceRequestId": "CBS-REQ-000123",
+  "account": {
+    "accountId": "ACC-10001",
+    "customerId": "CUS-001",
+    "status": "Active",
+    "currency": "MMK"
+  },
+  "correlationId": "corr-12345"
+}
+```
+
+Response Example:
+
+```json
+{
+  "ingestionId": "ING-000123",
+  "status": "Accepted",
+  "dataPersisted": true,
+  "eventQueued": true,
+  "ruleEvaluationStatus": "Pending",
+  "correlationId": "corr-12345"
+}
+```
+
 ### 12.4 External Rule API Endpoints
 
 | Method | Endpoint | Purpose |
@@ -1458,7 +1650,7 @@ Publish မလုပ်မီ အောက်ပါ Validation များက�
 | Trigger Operation | Object အတွက် Support လုပ်ထားသော Operation ဖြစ်ရမည် |
 | Trigger Filter | Field, Operator နှင့် Value Type မှန်ကန်ရမည် |
 | Execution Mode | Real-Time သို့မဟုတ် Scheduled တစ်ခုကို ရွေးထားရမည် |
-| Real-Time Source | Trigger Object အတွက် CDC/Outbox Capture ရရှိနိုင်ရမည် |
+| Real-Time Source | Trigger Object သည် Ingestion API/CSV Import Outbox Event ထုတ်ပေးနိုင်ရမည် |
 | Scheduled Definition | Scheduled Mode ဖြစ်ပါက Schedule Definition ပြည့်စုံရမည် |
 | Condition | New Condition သို့မဟုတ် Existing Condition Version တစ်ခု သတ်မှတ်ထားရမည် |
 | Condition Type | Field/Operator/Value Type ကိုက်ညီရမည် |
@@ -1603,8 +1795,10 @@ Audit Record တွင် Actor၊ Timestamp၊ Correlation ID၊ Entity ID၊ V
 
 အောက်ပါ Metrics များကို စုဆောင်းသင့်သည်။
 
-- Change Capture Lag
-- CDC/Outbox Read Rate
+- Oldest Pending Outbox Event Age
+- Outbox Read/Claim Rate
+- Outbox Publish Rate
+- Outbox Retry Count
 - Event Publish Rate
 - RabbitMQ Queue Depth
 - Consumer Lag
@@ -1633,7 +1827,7 @@ Structured Log များတွင် အောက်ပါတို့ ပါ
 - Result
 - Error Code
 
-Rule Execution တစ်ခု၏ Change Capture မှ Action Command အထိ Distributed Trace ဖြင့် လိုက်လံစစ်ဆေးနိုင်ရမည်။
+Rule Execution တစ်ခု၏ Data Ingestion မှ Action Command အထိ Distributed Trace ဖြင့် လိုက်လံစစ်ဆေးနိုင်ရမည်။
 
 ---
 
@@ -1646,12 +1840,12 @@ Rule Engine အတွက် အကြံပြုထားသော Deployment U
 | Rule Builder Web/API | Rule Authoring UI နှင့် Management API |
 | Rule Management Service | Rule Lifecycle, Validation, Versioning |
 | Compiler Worker | Rule AST/DSL ကို Safe IR အဖြစ် ပြောင်းခြင်း |
-| Change Capture Adapter | CDC/Outbox ဖတ်ယူပြီး Normalized Event ထုတ်ခြင်း |
+| Outbox Publisher | Outbox Event များကို RabbitMQ သို့ Publish လုပ်ခြင်း |
 | Rule Scheduler | Scheduled Rule Job ထုတ်ခြင်း |
 | Rule Execution Worker | Rule Evaluation နှင့် Action Result တည်ဆောက်ခြင်း |
-| Outbox Publisher | Action Command များ Publish လုပ်ခြင်း |
+| Action Outbox Publisher | Action Command များ Publish လုပ်ခြင်း |
 | RabbitMQ | Internal Rule Engine Message Transport |
-| Rule Database | Configuration, Metadata, Ledger, Checkpoint နှင့် Outbox |
+| Rule Database | Configuration, Metadata, Execution Ledger, Ingestion Outbox နှင့် Action Outbox |
 
 Deployment Unit များကို စတင်ချိန်တွင် သီးခြား Service အများအပြားအဖြစ် မခွဲမီ Workload၊ Failure Isolation နှင့် Scaling လိုအပ်ချက်များကို အခြေခံ၍ ဆုံးဖြတ်ရမည်။ Logical Module Boundary ကို ရှင်းလင်းစွာ ခွဲထားပြီး လိုအပ်သည့်အခါ Process Boundary ခွဲထုတ်နိုင်သည့်ပုံစံကို ဦးစားပေးသင့်သည်။
 
@@ -1671,7 +1865,7 @@ Deployment Unit များကို စတင်ချိန်တွင် �
 | Security | RBAC၊ Least Privilege၊ Sensitive Data Protection ရှိရမည် |
 | Auditability | Rule Configuration နှင့် Lifecycle Change များကို Trace လုပ်နိုင်ရမည် |
 | Maintainability | Typed DSL/AST၊ Versioned Contract နှင့် Modular Design ရှိရမည် |
-| Recoverability | Capture Checkpoint၊ Durable Queue နှင့် Execution Ledger ဖြင့် Recovery လုပ်နိုင်ရမည် |
+| Recoverability | Outbox Publish State၊ Durable Queue နှင့် Execution Ledger ဖြင့် Recovery လုပ်နိုင်ရမည် |
 
 ---
 
@@ -1686,7 +1880,7 @@ Deployment Unit များကို စတင်ချိန်တွင် �
 | Mapping UI | Managed Table Provisioning + Relationship Catalog | Source Column နှင့် AML Target Schema ကို UI မှ ထိန်းချုပ်ရန် |
 | External Rule Integration | Stable Rule API ID + Authenticated Evaluation API | External System မှ Rule ကို Invoke လုပ်ပြီး Result ရယူရန် |
 | Execution Mode | Real-Time / Scheduled | Event-driven နှင့် Time-driven Execution နှစ်မျိုးပံ့ပိုးရန် |
-| Real-Time Capture | CDC or Transactional Outbox | Polling ထက် Change Detection ပိုမိုယုံကြည်စိတ်ချရရန် |
+| Real-Time Capture | AML API/CSV Import + Transactional Outbox | Data Write နှင့် Event Write ကို Atomic ဖြစ်စေရန်; CDC မလိုအပ်ရန် |
 | Internal Messaging | RabbitMQ | Asynchronous Job Processing နှင့် Retry ပံ့ပိုးရန် |
 | Condition Reuse | Immutable Condition Version | Shared Condition ပြင်ဆင်မှုကြောင့် Rule အဟောင်း မပြောင်းလဲစေရန် |
 | Rule Versioning | Immutable Published Snapshot | Reproducibility နှင့် Auditability |
@@ -1700,18 +1894,19 @@ Deployment Unit များကို စတင်ချိန်တွင် �
 
 Production Implementation မစတင်မီ အောက်ပါအချက်များကို Project နှင့် Database အခြေအနေအပေါ် မူတည်၍ အတည်ပြုရမည်။
 
-1. AML System တွင် အသုံးပြုမည့် Database Engine နှင့် CDC Capability။
-2. Generic Table CDC နှင့် Business-Level Transactional Outbox တို့အနက် Table/Object တစ်ခုချင်းစီအတွက် ရွေးချယ်မည့် Mechanism။
-3. Before/After Image လိုအပ်သည့် Trigger Filter များနှင့် DELETE Event Handling Policy။
-4. Real-Time Latency SLA နှင့် Peak Event Throughput။
-5. Account/Transaction တစ်ခုအတွက် Event Ordering လိုအပ်ချက်။
-6. Scheduled Rule များအတွက် Misfire နှင့် Catch-up Policy။
-7. Score Aggregation၊ Capping နှင့် Normalization Policy။
-8. Alert Close နှင့် Case Auto Open အကြား Business Validation Policy။
-9. Rule Publish အတွက် Approval/Separation-of-Duties Workflow။
-10. Rule Execution Data နှင့် Audit Data Retention Period။
-11. Rule Artifact နှင့် Metadata Catalog Compatibility Policy။
-12. Rule Execution Failure အတွက် Retry၊ Manual Replay နှင့် Operational Recovery Procedure။
+1. AML Database Engine၊ Transaction Isolation Level နှင့် Outbox Publisher Locking Strategy။
+2. Core Banking API အတွက် Request Idempotency Key၊ Duplicate Request နှင့် Retry Contract။
+3. CSV Import အတွက် Batch Size၊ Partial Success နှင့် Import Evaluation Policy။
+4. INSERT/UPDATE/DELETE Event အတွက် Before/After Image လိုအပ်ချက်နှင့် Sensitive Data Policy။
+5. Real-Time Latency SLA နှင့် Peak Event Throughput။
+6. Account/Transaction တစ်ခုအတွက် Event Ordering လိုအပ်ချက်။
+7. Scheduled Rule များအတွက် Misfire နှင့် Catch-up Policy။
+8. Score Aggregation၊ Capping နှင့် Normalization Policy။
+9. Alert Close နှင့် Case Auto Open အကြား Business Validation Policy။
+10. Rule Publish အတွက် Approval/Separation-of-Duties Workflow။
+11. Rule Execution Data၊ Outbox နှင့် Audit Data Retention Period။
+12. Rule Artifact နှင့် Metadata Catalog Compatibility Policy။
+13. Rule Execution Failure အတွက် Retry၊ Manual Replay နှင့် Operational Recovery Procedure۔
 
 ---
 
@@ -1721,10 +1916,12 @@ Production Implementation မစတင်မီ အောက်ပါအချ�
 
 Rule တစ်ခုတွင် Trigger, Condition, Action ဟူသော အပိုင်းသုံးပိုင်းသာ ပါဝင်ပြီး Account Level သို့မဟုတ် Transaction Level တစ်ခုကို ရွေးချယ်ရမည်။ Trigger Object များကို AML System ၏ ကိုယ်ပိုင် Database ထဲရှိ Approved Metadata Catalog မှသာ ရွေးချယ်နိုင်မည်။
 
-Real-Time Execution အတွက် CDC သို့မဟုတ် Transactional Outbox မှ Change Event များကို ဖမ်းယူပြီး Normalized Event အဖြစ် RabbitMQ သို့ ပို့ဆောင်မည်။ Scheduled Execution အတွက် Rule Scheduler က Job ထုတ်ပေးမည်။ Source သုံးမျိုးစလုံးမှ ရရှိလာသော Execution Job များကို တူညီသော Rule Execution Engine က စီမံမည်။
+Real-Time Execution အတွက် Core Banking System မှ AML Data Ingestion API သို့ ပေးပို့သော Data နှင့် CSV Import Worker မှ Target Table သို့ Import လုပ်သော Data များကို Transactional Outbox ဖြင့် Event ထုတ်ပေးမည်။ Target Data နှင့် Outbox Event ကို တူညီသော AML Database Transaction အတွင်း Commit လုပ်ပြီး Outbox Publisher က RabbitMQ သို့ Asynchronous Publish လုပ်မည်။ Scheduled Execution အတွက် Rule Scheduler က သီးခြား Job ထုတ်ပေးမည်။ Real-Time Event နှင့် Scheduled Job နှစ်မျိုးစလုံးကို တူညီသော Rule Execution Worker/Engine က စီမံမည်။
 
 Rule Versioning၊ Safe Compilation၊ Idempotent Execution၊ Durable Messaging၊ Execution Ledger နှင့် Action Outbox တို့သည် Production Reliability၊ Auditability နှင့် Operational Recovery အတွက် အဓိက Design အစိတ်အပိုင်းများ ဖြစ်သည်။
 
 External System မှ Rule လိုအပ်သည့် Data များကို CSV ဖြင့် ပေးပို့ပြီး AML Data Import/Mapping UI မှတစ်ဆင့် AML Database ထဲရှိ Managed Table များသို့ Import လုပ်မည်။ Mapping UI တွင် Column Mapping နှင့် Table Relationship များကို သတ်မှတ်နိုင်ပြီး ထို Metadata များကို Rule Builder ၏ Trigger Object နှင့် Condition Field ရွေးချယ်မှုတွင် ပြန်လည်အသုံးပြုမည်။ Rule Create လုပ်ပြီးနောက် Stable Rule API ID ထုတ်ပေးကာ External System သည် AML API မှတစ်ဆင့် ထို ID ကို အသုံးပြုပြီး Rule ကို Invoke လုပ်ကာ Matched/NotMatched Result ကို ပြန်လည်ရယူနိုင်မည်။
 
 Rule Engine သည် Alert နှင့် Case တို့၏ Internal Data/Lifecycle ကို မပိုင်ဆိုင်ဘဲ လိုအပ်သည့် Action Command များကို သတ်မှတ်ထားသော Integration Contract အတိုင်းသာ ထုတ်ပေးမည်။
+
+ဤ Real-Time Event Design သည် AML Data Ingestion API နှင့် CSV Import Worker မှတစ်ဆင့် ဝင်လာသော Write များကိုသာ အာမခံသည်။ အခြား Service များမှ Direct Database Write များကို ခွင့်ပြုပါက ထို Write Path များတွင်လည်း Outbox Event ဖန်တီးပေးရမည်၊ မဟုတ်ပါက Rule Engine သည် ထို Change များကို မသိရှိနိုင်ပါ။ Transactional Outbox သည် Reliable Asynchronous Delivery ကို ပံ့ပိုးသော်လည်း Synchronous AML Decision ကို မဆိုလိုပါ။
