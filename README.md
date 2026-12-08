@@ -1559,242 +1559,871 @@ Metadata Catalog သည် Approved Database Object များ၏ Metadata က
 
 ---
 
+
 ## 12. External Data Import, Mapping and Rule API Integration
 
-ဤအပိုင်းသည် External System မှ CSV Data များကို AML Database ထဲသို့ Import လုပ်ခြင်း၊ Mapping UI မှ Table/Column/Relationship သတ်မှတ်ခြင်းနှင့် External System မှ Rule API ID ဖြင့် Rule ကို Invoke လုပ်ပြီး Match Result ရယူခြင်းတို့ကို သတ်မှတ်သည်။
+ဤအပိုင်းတွင် External System များမှ CSV Data များကို AML Database ထဲသို့ Import လုပ်ခြင်း၊ CSV Column များကို Database Table Column များနှင့် Mapping လုပ်ခြင်း၊ လိုအပ်ပါက Table အသစ်ကို အလိုအလျောက် ဖန်တီးခြင်း၊ ရှိပြီးသား Table ထဲသို့ Data အသစ်ထည့်ခြင်း သို့မဟုတ် ရှိပြီးသား Data များကို Update လုပ်ခြင်းနှင့် External System များမှ Rule API ID ကို အသုံးပြုပြီး AML Rule များကို Invoke လုပ်ခြင်းတို့ကို သတ်မှတ်ထားသည်။
 
-### 12.1 End-to-End Data Preparation Flow
+ဤ Module သည် External Data များကို AML System ထဲသို့ စနစ်တကျ ထည့်သွင်းနိုင်ရန်နှင့် ထို Data များကို AML Rule Engine မှ အသုံးပြုနိုင်ရန် အဓိကတာဝန်ယူရမည်။
+
+### 12.1 Overall Design Objectives
+
+External Data Import and Mapping Module သည် အောက်ပါလုပ်ဆောင်ချက်များကို ပံ့ပိုးရမည်။
+
+1. CSV File Upload လုပ်ခြင်း။
+2. CSV Header နှင့် Sample Data များကို Preview ပြသခြင်း။
+3. CSV Column များကို Target Database Column များနှင့် Mapping လုပ်ခြင်း။
+4. Table အသစ်ဖန်တီးရန် သို့မဟုတ် ရှိပြီးသား Table ကို အသုံးပြုရန် ရွေးချယ်နိုင်ခြင်း။
+5. Create New Table Mode တွင် Managed Schema အောက်၌ Table ကို Auto Create လုပ်ခြင်း။
+6. Existing Table Mode တွင် ရှိပြီးသား Table ထဲသို့ Insert, Update သို့မဟုတ် Upsert လုပ်ခြင်း။
+7. Primary Key နှင့် Unique Key များကို သတ်မှတ်ခြင်း။
+8. CSV Data များကို Staging Table ထဲသို့ ယာယီသိမ်းဆည်းပြီး Validation လုပ်ခြင်း။
+9. Table များအကြား Relationship များ သတ်မှတ်ခြင်း။
+10. Import Job Status နှင့် Import Result များကို စောင့်ကြည့်နိုင်ခြင်း။
+11. Data Change များအတွက် Transactional Outbox Event များ ထုတ်ပေးခြင်း။
+12. Mapping Metadata များကို Rule Metadata Catalog နှင့် ချိတ်ဆက်ခြင်း။
+13. Approved Data Object များကို Rule Builder တွင် အသုံးပြုနိုင်စေခြင်း။
+14. External System များမှ Rule API ID ဖြင့် Rule Evaluation ပြုလုပ်နိုင်ခြင်း။
+
+### 12.2 CSV Import Architecture
+
+CSV Import တွင် အဓိက Target Mode နှစ်မျိုးကို ပံ့ပိုးရမည်။
+
+| Target Mode | ရည်ရွယ်ချက် | လုပ်ဆောင်ချက် |
+|---|---|---|
+| Create New Table | AML Database ထဲတွင် သက်ဆိုင်ရာ Data Table မရှိသေးသည့်အခါ | CSV Mapping နှင့် Schema Definition ကို အခြေခံ၍ Table အသစ် Auto Create လုပ်ပြီး Data Import လုပ်ခြင်း |
+| Import to Existing Table | သက်ဆိုင်ရာ Managed Table ရှိပြီးသားဖြစ်သည့်အခါ | ရှိပြီးသား Table ကို ရွေးချယ်ပြီး CSV Data ကို ထို Table ထဲသို့ Import လုပ်ခြင်း |
+
+**အရေးကြီးသော Design Principle**
+
+CSV Upload လုပ်ရုံဖြင့် Database Table ကို ချက်ချင်း Auto Create မလုပ်ရပါ။
+
+အောက်ပါအဆင့်များ ပြီးဆုံးမှသာ Table အသစ်ဖန်တီးခွင့်ပြုရမည်။
+
+1. CSV Upload
+2. CSV Preview
+3. Target Mode Selection
+4. Column Mapping
+5. Schema Definition
+6. Validation
+7. User Confirmation
+8. Server-side Table Provisioning
+
+Existing Table Mode တွင် Table အသစ် မဖန်တီးရပါ။ ရှိပြီးသား Approved Managed Table ကိုသာ အသုံးပြုရမည်။
+
+### 12.3 End-to-End CSV Import Flow
 
 ```mermaid
 flowchart TB
     EXT[External System] --> CSV[CSV File]
-    CSV --> UI[Data Import and Mapping UI]
-    UI --> VALIDATE[CSV and Mapping Validation]
-    VALIDATE --> STAGE[(Import Staging Tables)]
-    UI --> MAP[Mapping and Relationship Catalog]
-    MAP --> PROVISION[Managed Table Provisioner]
-    PROVISION --> TARGET[(AML Database Mapped Tables)]
-    STAGE --> TARGET
-    MAP --> META[Rule Metadata Catalog]
-    TARGET --> META
-    META --> BUILDER[Rule Builder Trigger and Condition]
-    BUILDER --> ENGINE[Rule Execution Engine]
+    CSV --> UI[Data Import UI]
+    UI --> PREVIEW[CSV Preview]
+    PREVIEW --> MODE{Select Target Mode}
+
+    MODE -->|Create New Table| DEFINE[Define New Table Schema]
+    MODE -->|Existing Table| SELECT[Select Existing Managed Table]
+
+    DEFINE --> MAP[Column Mapping]
+    SELECT --> MAP
+
+    MAP --> VALIDATE[Validate Mapping and Data]
+    VALIDATE --> DRYRUN[Import Preview / Dry Run]
+
+    DRYRUN --> CONFIRM{User Confirmation}
+    CONFIRM -->|Cancel| CANCEL[Cancel Import]
+    CONFIRM -->|Confirm| STAGING[Load Staging Data]
+
+    STAGING --> TARGET{Target Mode}
+
+    TARGET -->|Create New Table| PROVISION[Server-side Table Provisioner]
+    TARGET -->|Existing Table| CHECK[Check Existing Table Schema and Keys]
+
+    PROVISION --> CREATE[Create Managed Table]
+    CREATE --> IMPORT[Import Valid Rows]
+
+    CHECK --> IMPORT
+
+    IMPORT --> MODE2{Import Mode}
+    MODE2 -->|Insert Only| INSERT[Insert New Records]
+    MODE2 -->|Update Only| UPDATE[Update Existing Records]
+    MODE2 -->|Upsert| UPSERT[Insert or Update Records]
+
+    INSERT --> COMMIT[Commit Data and Outbox]
+    UPDATE --> COMMIT
+    UPSERT --> COMMIT
+
+    COMMIT --> OUTBOX[Transactional Outbox]
+    OUTBOX --> MQ[RabbitMQ]
+    MQ --> WORKER[Rule Execution Worker]
+
+    CREATE --> META[Metadata Registration]
+    META --> APPROVAL[Metadata Validation and Approval]
+    APPROVAL --> BUILDER[Rule Builder Availability]
+
+    COMMIT --> SUMMARY[Import Summary and Error Report]
 ```
 
-#### Diagram Component ရှင်းလင်းချက်
+#### Flow Explanation
 
-| Component | ဘာအတွက် အသုံးပြုသလဲ |
-|---|---|
-| External System | AML ပြင်ပရှိ Data Source ဖြစ်ပြီး CSV Data ကို ပေးပို့သည်။ |
-| CSV File | External Data ကို Import လုပ်ရန် အသုံးပြုသည့် File ဖြစ်သည်။ |
-| Data Import and Mapping UI | CSV Upload၊ Preview၊ Column Mapping၊ Target Table နှင့် Relationship သတ်မှတ်ရန် အသုံးပြုသည်။ |
-| CSV and Mapping Validation | File Format၊ Header၊ Data Type၊ Mapping နှင့် Schema Policy များကို စစ်ဆေးသည်။ |
-| Import Staging Tables | Target Table သို့ မထည့်မီ Raw/Temporary Import Data များကို ယာယီသိမ်းဆည်းသည်။ |
-| Mapping and Relationship Catalog | Source-to-Target Column Mapping၊ Mapping Version နှင့် Table Relationship များကို ထိန်းသိမ်းသည်။ |
-| Managed Table Provisioner | ခွင့်ပြုထားသော Structured Schema အပေါ်မူတည်၍ Managed Table များကို ဖန်တီးပေးသည်။ |
-| AML Database Mapped Tables | Validation ပြီး Import လုပ်ထားသော Target Data များကို သိမ်းဆည်းသည်။ |
-| Rule Metadata Catalog | Mapped Table၊ Column၊ Key၊ Relationship နှင့် Approval Metadata များကို Rule Engine အသုံးပြုရန် Register လုပ်ထားသည်။ |
-| Rule Builder Trigger and Condition | Approved Metadata ကို အသုံးပြု၍ Trigger Object နှင့် Condition Field များကို ရွေးချယ်သတ်မှတ်သည်။ |
-| Rule Execution Engine | Published Rule ကို Mapped Data အပေါ် Evaluate လုပ်သည်။ |
+| Step | Component | Description |
+|---|---|---|
+| 1 | External System | CSV Data ပေးပို့သည့် External Application ဖြစ်သည်။ |
+| 2 | CSV Upload | User သည် CSV File ကို Upload လုပ်သည်။ |
+| 3 | CSV Preview | CSV Header နှင့် Sample Data များကို ပြသသည်။ |
+| 4 | Target Mode | Create New Table သို့မဟုတ် Existing Table ကို ရွေးချယ်သည်။ |
+| 5 | Column Mapping | CSV Column များနှင့် Target Table Column များကို Mapping လုပ်သည်။ |
+| 6 | Validation | File၊ Schema၊ Data Type၊ Key နှင့် Mapping များကို စစ်ဆေးသည်။ |
+| 7 | Dry Run | Import မလုပ်မီ မည်သည့် Row များ Insert/Update/Reject ဖြစ်မည်ကို ခန့်မှန်းပြသသည်။ |
+| 8 | User Confirmation | Import ကို အတည်ပြုသည်။ |
+| 9 | Staging | CSV Data များကို ယာယီ Staging Storage ထဲသို့ Load လုပ်သည်။ |
+| 10 | Provisioning | Create New Table Mode ဖြစ်ပါက Table အသစ်ဖန်တီးသည်။ |
+| 11 | Import Processing | Insert/Update/Upsert Mode အတိုင်း Data Import လုပ်သည်။ |
+| 12 | Transactional Outbox | Data Change Event များကို Database Transaction နှင့်အတူ သိမ်းဆည်းသည်။ |
+| 13 | RabbitMQ | Outbox Event များကို Message Queue မှတစ်ဆင့် ပို့ဆောင်သည်။ |
+| 14 | Rule Worker | သက်ဆိုင်ရာ Rule များကို Execute လုပ်သည်။ |
+| 15 | Import Summary | Import Result နှင့် Error Report များကို ပြသသည်။ |
 
-**Flow အဓိပ္ပာယ်:** External CSV ကို UI မှတစ်ဆင့် Validate/Map လုပ်ပြီး Staging မှ Target Table သို့ Import လုပ်သည်။ Table/Relationship Metadata ကို Catalog များတွင် Register လုပ်ပြီး Rule Builder က Approved Object များကိုသာ ရွေးချယ်ကာ Runtime တွင် Evaluate လုပ်သည်။
+### 12.4 Data Import and Mapping UI
 
+Data Import and Mapping UI သည် CSV Upload၊ Table Selection၊ Schema Definition၊ Column Mapping နှင့် Import Configuration များကို စီမံခန့်ခွဲနိုင်ရမည်။
 
-### 12.2 Data Import and Mapping UI
+UI တွင် အောက်ပါလုပ်ဆောင်ချက်များ ပါဝင်ရမည်။
 
-AML System တွင် Data Import/Mapping UI တစ်ခု ပါဝင်ရမည်။ ဤ UI သည် Rule Builder နှင့် ချိတ်ဆက်ထားသော်လည်း Data Mapping ကို သီးခြား Configuration Boundary အဖြစ် စီမံရမည်။
+#### 12.4.1 CSV Upload
 
-UI မှ လုပ်ဆောင်နိုင်ရမည့်အရာများ -
+User သည် CSV File ကို Upload လုပ်နိုင်ရမည်။
 
-1. External System မှ ရရှိသော CSV File ကို Upload လုပ်ရန်။
-2. CSV Header နှင့် Sample Row များကို Preview လုပ်ရန်။
-3. Source Column များ၏ Data Type ကို သတ်မှတ်/စစ်ဆေးရန်။
-4. AML Database ထဲတွင် Target Table အသစ် ဖန်တီးရန် သို့မဟုတ် Managed Table ရွေးရန်။
-5. CSV Source Column များကို Target Table Column များနှင့် Map လုပ်ရန်။
-6. Target Column Data Type၊ Length၊ Nullability နှင့် Default Value သတ်မှတ်ရန်။
-7. Primary Key သတ်မှတ်ရန်။
-8. Table များအကြား Relationship သတ်မှတ်ရန်။
-9. Mapping ကို Validate လုပ်ပြီး Import Preview ကြည့်ရန်။
-10. Mapping Definition ကို Version ဖြင့် သိမ်းဆည်းပြီး Import Job စတင်ရန်။
-11. Import Summary နှင့် Rejected Row/Error များကို ကြည့်ရန်။
+System သည် Upload ပြီးနောက် အောက်ပါအချက်များကို စစ်ဆေးရမည်။
 
-### 12.3 Managed Table Provisioning
+- File Extension
+- MIME Type
+- File Size
+- File Encoding
+- Delimiter
+- Header Row
+- Column Count
+- Row Count
+- Empty File
+- Malformed CSV
+- Duplicate Header
 
-ဤ Provisioning Process သည် Hybrid Model အတွင်း Managed Data Table များအတွက်သာ သက်ဆိုင်သည်။ AML Core Table နှင့် Metadata Catalog/System Table များကို Mapping UI မှ Dynamic ဖန်တီးခြင်းမပြုရပါ။ Core/System Table များကို Database Migration/Deployment Process ဖြင့် ကြိုတင်တည်ဆောက်ပြီး ထိန်းသိမ်းရမည်။
+CSV File သည် သတ်မှတ်ထားသော File Size နှင့် Row Count Limit အတွင်း ရှိရမည်။
 
-Table ဖန်တီးခြင်းကို User ရေးသားသော SQL/DDL ဖြင့် မလုပ်ဆောင်ရပါ။ UI မှ Structured Schema Definition ကို လက်ခံပြီး Server-side Table Provisioner က Validation ပြီးမှ DDL ထုတ်ပေးရမည်။ Provisioning အောင်မြင်ပြီးနောက် Metadata Catalog တွင် Register လုပ်ကာ Validation/Approval ပြီးမှသာ Rule Builder တွင် အသုံးပြုခွင့်ပေးရမည်။
+#### 12.4.2 CSV Preview
 
-- AML Database အတွင်း သတ်မှတ်ထားသော Managed Schema အောက်တွင်သာ Table ဖန်တီးရန်။
-- Table/Column Name များကို Naming Policy ဖြင့် Validate လုပ်ရန်။
-- Supported Data Type Allowlist ကိုသာ ခွင့်ပြုရန်။
-- Column Count၊ String Length၊ Decimal Precision နှင့် Table Size Limit သတ်မှတ်ရန်။
-- Rule Evaluation အတွက် Stable Primary Key မဖြစ်မနေ သတ်မှတ်ရန်။
-- Foreign Key/Relationship များကို Parent/Child Key Type ကိုက်ညီမှု စစ်ပြီးမှ ဖန်တီးရန်။
-- Table Drop/Rename/Column Type Change များကို အသုံးပြုနေသော Rule များအပေါ် Impact Analysis မလုပ်ဘဲ ခွင့်မပြုရန်။
-- Schema Change အားလုံးကို Audit နှင့် Migration Record ထားရန်။
-- Provisioned Table ကို `ManagedDataObjects` Registry တွင် Provisioning State၊ Physical Schema/Table Name၊ Mapping Version နှင့် Schema Version တို့နှင့်အတူ မှတ်တမ်းတင်ရန်။
-- Metadata Catalog သို့ Registration ပြုလုပ်ရာတွင် Object နှင့် Column Metadata၊ Primary Key၊ Evaluation Level Compatibility၊ Supported Change Operations နှင့် Relationship Metadata တို့ကို စစ်ဆေးရန်။
-- Metadata Approval မပြီးမချင်း Object ကို Rule Builder ၏ Trigger Object/Condition Field စာရင်းတွင် မပြသရပါ။
-- Object ကို အသုံးပြုနေသော Published Rule ရှိပါက Deprecation/Schema Migration မလုပ်မီ Rule Impact ကို စစ်ဆေးပြီး လိုအပ်သည့် Version Compatibility ကို အတည်ပြုရန်။
+Upload ပြီးနောက် CSV Header နှင့် Sample Rows များကို Preview ပြသရမည်။
 
-### 12.4 Column Mapping Example
-
-CSV Source:
+ဥပမာ -
 
 ```csv
 ExternalAccountNo,CustomerRef,AccountStatus,OpenDate
 EXT-1001,CUS-001,Active,2026-01-15
 EXT-1002,CUS-002,Inactive,2026-02-10
+EXT-1003,CUS-003,Active,2026-03-05
 ```
 
-Mapping Definition:
+Preview UI တွင် အောက်ပါအချက်များ ပြသရမည်။
+
+- Source Column Name
+- Sample Value
+- Detected Data Type
+- Empty Value Count
+- Invalid Value Count
+- Duplicate Value Count
+- Suggested Target Column
+- Mapping Status
+
+System က Data Type ကို အလိုအလျောက် ခန့်မှန်းနိုင်သော်လည်း User အတည်ပြုခြင်းနှင့် Validation မပြီးမချင်း ထို Data Type ကို အတည်ပြုထားသော Schema အဖြစ် မသတ်မှတ်ရပါ။
+
+#### 12.4.3 Target Mode Selection
+
+CSV Preview ပြီးနောက် User သည် Target Mode နှစ်မျိုးထဲမှ တစ်မျိုးကို ရွေးချယ်ရမည်။
+
+**Option A: Create New Table**
+
+AML Database ထဲတွင် သက်ဆိုင်ရာ Table မရှိသေးပါက အသုံးပြုရမည်။
+
+User သည် အောက်ပါအချက်များ သတ်မှတ်နိုင်ရမည်။
+
+- Logical Table Name
+- Table Description
+- Column Name
+- Data Type
+- Maximum Length
+- Precision and Scale
+- Nullable
+- Default Value
+- Primary Key
+- Unique Key
+- Relationship
+- Sensitive Field Indicator
+
+System သည် Structured Schema Definition ကို အခြေခံ၍ Server-side Table Provisioner မှ Table အသစ်ဖန်တီးပေးရမည်။
+
+**Option B: Import to Existing Table**
+
+AML Database ထဲတွင် သက်ဆိုင်ရာ Managed Table ရှိပြီးသားဖြစ်ပါက အသုံးပြုရမည်။
+
+User သည် Approved Managed Table များထဲမှ Target Table ကို ရွေးချယ်ရမည်။
+
+System သည် Target Table ၏ Column၊ Data Type၊ Primary Key နှင့် Relationship Metadata များကို Metadata Catalog မှ ရယူပြီး Mapping UI တွင် ပြသရမည်။
+
+Existing Table ၏ Schema ကို CSV Import ကြောင့် အလိုအလျောက် ပြောင်းလဲခြင်း မပြုရပါ။
+
+#### 12.4.4 Column Mapping
+
+CSV Source Column များကို Target Table Column များနှင့် Mapping လုပ်ရမည်။
+
+ဥပမာ -
+
+| CSV Source Column | Target Column | Data Type | Required |
+|---|---|---|---|
+| ExternalAccountNo | ExternalAccountId | VARCHAR(50) | Yes |
+| CustomerRef | CustomerReference | VARCHAR(50) | Yes |
+| AccountStatus | Status | VARCHAR(20) | Yes |
+| OpenDate | OpenedAt | DATE | No |
+
+Mapping UI တွင် -
+
+- Source Column
+- Target Column
+- Data Type
+- Required/Optional
+- Transformation
+- Default Value
+- Validation Status
+
+တို့ကို သတ်မှတ်နိုင်ရမည်။
+
+Mapping Definition ကို Version ဖြင့် သိမ်းဆည်းရမည်။
+
+### 12.5 Managed Table Provisioning
+
+Create New Table Mode အတွက်သာ Managed Table Provisioning ကို ဆောင်ရွက်ရမည်။
+
+AML Core Table နှင့် Metadata Catalog/System Table များကို CSV Import UI မှ Dynamic Create မလုပ်ရပါ။
+
+User သည် Database Table ကို တိုက်ရိုက်ဖန်တီးခြင်းမဟုတ်ဘဲ UI မှ Structured Schema Definition ကို ပေးပို့ရမည်။
+
+Server-side Table Provisioner သည် Schema Definition ကို Validate လုပ်ပြီး Managed Schema အောက်တွင် Table အသစ် ဖန်တီးရမည်။
+
+#### 12.5.1 Provisioning Flow
+
+```mermaid
+flowchart TB
+    A[CSV Upload] --> B[Preview CSV]
+    B --> C[Select Create New Table]
+    C --> D[Define Table Schema]
+    D --> E[User Confirmation]
+    E --> F[Schema Validation]
+
+    F --> G{Validation Passed?}
+    G -->|No| H[Show Validation Errors]
+    H --> D
+
+    G -->|Yes| I[Server-side Table Provisioner]
+    I --> J[Create Table in Managed Schema]
+    J --> K[Register Managed Data Object]
+    K --> L[Register Metadata Catalog]
+    L --> M[Import CSV Data]
+    M --> N[Metadata Validation and Approval]
+    N --> O[Rule Builder Availability]
+```
+
+#### 12.5.2 Provisioning Security Rules
+
+1. Table များကို AML Database အတွင်းရှိ သတ်မှတ်ထားသော `Managed Schema` အောက်တွင်သာ ဖန်တီးရမည်။
+2. User သည် Database Connection အသစ် သို့မဟုတ် External Database Connection ကို တိုက်ရိုက် သတ်မှတ်ခွင့်မရှိရပါ။
+3. User သည် Arbitrary SQL/DDL Execute လုပ်ခွင့်မရှိရပါ။
+4. Table Creation ကို Server-side Table Provisioner ကသာ ဆောင်ရွက်ရမည်။
+5. Table Name နှင့် Column Name များကို Naming Policy ဖြင့် Validate လုပ်ရမည်။
+6. Supported Data Type Allowlist ကိုသာ အသုံးပြုခွင့်ပြုရမည်။
+7. Column Count၊ String Length၊ Precision နှင့် Scale များကို ကန့်သတ်ရမည်။
+8. Primary Key သတ်မှတ်ခြင်းကို မဖြစ်မနေ လိုအပ်စေရမည်။
+9. Relationship သတ်မှတ်ပါက Parent/Child Key Data Type ကိုက်ညီမှု စစ်ဆေးရမည်။
+10. Table ဖန်တီးပြီးနောက် Provisioning State နှင့် Schema Version ကို Registry တွင် မှတ်တမ်းတင်ရမည်။
+11. Provisioning မအောင်မြင်ပါက Partial Table နှင့် Metadata Registration များကို Cleanup/Recovery လုပ်နိုင်ရမည်။
+12. Table အသစ်ကို Rule Builder တွင် ချက်ချင်းမပြသဘဲ Metadata Validation နှင့် Approval ပြီးမှသာ အသုံးပြုခွင့်ပေးရမည်။
+
+#### 12.5.3 Provisioning State
+
+Managed Data Object တစ်ခုစီအတွက် အောက်ပါ State များကို ထိန်းသိမ်းနိုင်ရမည်။
+
+| State | Description |
+|---|---|
+| Draft | Schema Definition ကို ပြင်ဆင်နေဆဲ |
+| Validating | Schema Validation ပြုလုပ်နေဆဲ |
+| Provisioning | Physical Database Table ဖန်တီးနေဆဲ |
+| Provisioned | Table ဖန်တီးပြီးဖြစ်သည် |
+| Importing | Initial CSV Data Import လုပ်နေဆဲ |
+| PendingApproval | Metadata Approval စောင့်ဆိုင်းနေသည် |
+| Approved | Rule Builder တွင် အသုံးပြုခွင့်ရပြီ |
+| Failed | Provisioning သို့မဟုတ် Import Failed |
+| Deprecated | အသစ်အသုံးပြုခြင်းကို ရပ်ဆိုင်းထားသည် |
+
+### 12.6 Existing Table Import
+
+Import to Existing Table Mode တွင် Table Provisioner က Table အသစ် မဖန်တီးရပါ။
+
+User သည် Metadata Catalog တွင် Register လုပ်ပြီး အသုံးပြုခွင့်ရှိသော Managed Table များကိုသာ ရွေးချယ်နိုင်ရမည်။
+
+Existing Table Import တွင် -
+
+1. Target Table ရွေးချယ်ရန်။
+2. CSV Column Mapping လုပ်ရန်။
+3. Target Column Data Type စစ်ဆေးရန်။
+4. Primary Key/Unique Key သတ်မှတ်ရန်။
+5. Import Mode ရွေးချယ်ရန်။
+6. Duplicate Key စစ်ဆေးရန်။
+7. Dry Run/Preview လုပ်ရန်။
+8. User Confirmation ပြီးမှ Import လုပ်ရန်။
+
+Existing Table ၏ Physical Schema ကို CSV Header ကြောင့် အလိုအလျောက် ပြောင်းလဲခြင်း မပြုရပါ။
+
+CSV ထဲတွင် Target Table ၌ မရှိသော Column ပါလာပါက Mapping Error ပြရမည်။
+
+Schema Change လိုအပ်ပါက သီးခြား Schema Change Approval Process ဖြင့် ဆောင်ရွက်ရမည်။
+
+### 12.7 Import Mode: Insert, Update and Upsert
+
+Existing Table ထဲသို့ CSV Import လုပ်ရာတွင် Data Operation သုံးမျိုးကို ပံ့ပိုးရမည်။
+
+| Import Mode | Description | Key ရှိပြီးသား | Key မရှိသေး |
+|---|---|---|---|
+| Insert Only | Data အသစ်သာ ထည့်သွင်းသည်။ | Duplicate Key Error | INSERT |
+| Update Only | ရှိပြီးသား Record ကိုသာ ပြင်ဆင်သည်။ | UPDATE | Reject |
+| Upsert | Insert နှင့် Update နှစ်မျိုးလုံး လုပ်ဆောင်သည်။ | UPDATE | INSERT |
+
+#### 12.7.1 Primary Key and Unique Key
+
+Existing Table Import တွင် Record တစ်ခုချင်းစီကို ခွဲခြားနိုင်ရန် Primary Key သို့မဟုတ် Approved Unique Key ကို အသုံးပြုရမည်။
+
+ဥပမာ -
+
+`ExternalAccounts`
+
+| ExternalAccountId | CustomerReference | Status |
+|---|---|---|
+| EXT-1001 | CUS-001 | Active |
+| EXT-1002 | CUS-002 | Inactive |
+
+`ExternalAccountId` ကို Primary Key အဖြစ် သတ်မှတ်ထားပါက CSV Import တွင် ထို Key ဖြင့် Record ရှိ/မရှိ စစ်ဆေးရမည်။
+
+Composite Key အသုံးပြုပါက Key Column အားလုံးကို Mapping နှင့် Validation တွင် သတ်မှတ်ရမည်။
+
+#### 12.7.2 Insert Only
+
+Insert Only တွင် CSV Row တစ်ခုစီကို Record အသစ်အဖြစ် ထည့်သွင်းရမည်။
+
+- Target Table ထဲတွင် Key ရှိပြီးသားဆိုပါက Duplicate Error ပြရမည်။
+- ရှိပြီးသား Record ကို Update မလုပ်ရပါ။
+- Key အသစ်ဖြစ်ပါက INSERT လုပ်ရမည်။
+
+#### 12.7.3 Update Only
+
+Update Only တွင် Target Table ထဲ၌ ရှိပြီးသား Record များကိုသာ ပြင်ဆင်ရမည်။
+
+- Key ရှိပါက သတ်မှတ်ထားသော Column များကို Update လုပ်ရမည်။
+- Key မရှိပါက Record Not Found အဖြစ် Reject လုပ်ရမည်။
+- Record အသစ်ကို INSERT မလုပ်ရပါ။
+
+#### 12.7.4 Upsert
+
+Upsert သည် Insert နှင့် Update ကို ပေါင်းစပ်ထားသော Mode ဖြစ်သည်။
+
+- Key ရှိပြီးသားဆိုပါက UPDATE လုပ်ရမည်။
+- Key မရှိသေးပါက INSERT လုပ်ရမည်။
+- Data မပြောင်းလဲပါက Unchanged အဖြစ် သတ်မှတ်နိုင်ရမည်။
+- CSV ထဲတွင် မပါသော Database Record များကို အလိုအလျောက် DELETE မလုပ်ရပါ။
+
+ဥပမာ -
+
+CSV File:
+
+```csv
+ExternalAccountId,CustomerReference,Status
+EXT-1001,CUS-001,Inactive
+EXT-1003,CUS-003,Active
+```
+
+Import Configuration:
 
 ```json
 {
-  "mappingName": "External Account Import",
-  "sourceFormat": "CSV",
-  "targetObject": "ExternalAccounts",
-  "columns": [
-    { "sourceColumn": "ExternalAccountNo", "targetColumn": "ExternalAccountId", "dataType": "String", "maxLength": 50, "primaryKey": true },
-    { "sourceColumn": "CustomerRef", "targetColumn": "CustomerReference", "dataType": "String", "maxLength": 50 },
-    { "sourceColumn": "AccountStatus", "targetColumn": "Status", "dataType": "String", "maxLength": 20 },
-    { "sourceColumn": "OpenDate", "targetColumn": "OpenedAt", "dataType": "Date" }
+  "targetMode": "ExistingTable",
+  "targetObjectId": "OBJ-EXT-ACCOUNT-001",
+  "importMode": "Upsert",
+  "matchKey": [
+    "ExternalAccountId"
   ]
 }
 ```
 
-### 12.5 Relationship Mapping
+Import Result:
 
-Mapping UI တွင် Table များအကြား Relationship များကို သတ်မှတ်နိုင်ရမည်။ ဥပမာ Customer တစ်ဦးတွင် Account အများအပြားရှိခြင်း၊ Account တစ်ခုတွင် Transaction အများအပြားရှိခြင်း။
+| ExternalAccountId | CustomerReference | Status | Result |
+|---|---|---|---|
+| EXT-1001 | CUS-001 | Inactive | Updated |
+| EXT-1002 | CUS-002 | Inactive | Unchanged |
+| EXT-1003 | CUS-003 | Active | Inserted |
+
+#### 12.7.5 Update Column Selection
+
+Update လုပ်ရာတွင် Primary Key ကို Update မလုပ်ရပါ။
+
+User သည် Update လုပ်ခွင့်ရှိသော Column များကို သတ်မှတ်နိုင်ရမည်။
+
+ဥပမာ -
+
+```json
+{
+  "importMode": "Upsert",
+  "matchKey": [
+    "ExternalAccountId"
+  ],
+  "updateColumns": [
+    "CustomerReference",
+    "Status"
+  ]
+}
+```
+
+System သည် Key Column၊ System-managed Column နှင့် Update Permission မရှိသော Column များကို Update လုပ်ခွင့်မပြုရပါ။
+
+#### 12.7.6 NULL and Blank Value Handling
+
+CSV Import တွင် Blank Value နှင့် NULL Value ကို သီးခြားသတ်မှတ်ရမည်။
+
+| CSV Value | Meaning | Handling |
+|---|---|---|
+| `ABC` | Actual Value | Value အဖြစ် သိမ်းဆည်းရန် |
+| Empty String | Blank Value | Mapping Policy အတိုင်း ဆောင်ရွက်ရန် |
+| `NULL` | Explicit NULL (သတ်မှတ်ထားပါက) | Database NULL အဖြစ် သိမ်းဆည်းရန် |
+| Missing Column | Column မပါဝင်ခြင်း | Default/Skip Policy အတိုင်း ဆောင်ရွက်ရန် |
+
+Update လုပ်ရာတွင် Blank Value ကြောင့် ရှိပြီးသား Data ကို မတော်တဆ ဖျက်မိခြင်းမဖြစ်စေရန် Policy သတ်မှတ်ရမည်။
+
+အကြံပြုထားသော Policy များ -
+
+- `IgnoreBlank`: Blank ဖြစ်ပါက ရှိပြီးသား Value ကို မပြောင်းလဲရန်။
+- `SetNull`: Explicit NULL ကို Database NULL အဖြစ် သတ်မှတ်ရန်။
+- `UseDefault`: Column Default Value ကို အသုံးပြုရန်။
+- `RejectBlank`: Required Column တွင် Blank ဖြစ်ပါက Reject လုပ်ရန်။
+
+#### 12.7.7 Duplicate Key Handling
+
+CSV File တစ်ခုတည်းအတွင်း Primary Key တူညီသော Row များ ပါဝင်နိုင်သည်။
+
+ထိုအခြေအနေကို Import မလုပ်မီ စစ်ဆေးရမည်။
+
+| Duplicate Policy | Description |
+|---|---|
+| Reject Duplicates | Duplicate Key ပါသော Row များကို Reject လုပ်ရန် |
+| Keep First | ပထမဆုံး Row ကိုသာ လက်ခံရန် |
+| Keep Last | နောက်ဆုံး Row ကိုသာ လက်ခံရန် |
+| Manual Resolution | User ကို Duplicate Row များ ရွေးချယ်ဖြေရှင်းစေရန် |
+
+Default အနေဖြင့် `Reject Duplicates` ကို အသုံးပြုရန် အကြံပြုသည်။
+
+Database ထဲတွင် Concurrent Import ကြောင့် Duplicate Key ဖြစ်နိုင်သည့်အတွက် Database Unique Constraint ကိုလည်း မဖြစ်မနေ အသုံးပြုရမည်။
+
+### 12.8 Import Preview and Dry Run
+
+Import မလုပ်မီ User သည် Dry Run ပြုလုပ်နိုင်ရမည်။
+
+Dry Run သည် Database Target Table ကို ပြောင်းလဲခြင်းမရှိဘဲ Import Result ကို ကြိုတင်တွက်ချက်ပြသည့် Process ဖြစ်သည်။
+
+Dry Run တွင် အောက်ပါအချက်များ ပြသရမည်။
+
+- Total Rows
+- Valid Rows
+- Invalid Rows
+- Expected Inserted Rows
+- Expected Updated Rows
+- Expected Unchanged Rows
+- Duplicate Key Rows
+- Rejected Rows
+- Schema Validation Errors
+- Relationship Validation Errors
+
+ဥပမာ -
+
+| Result Type | Count |
+|---|---:|
+| Total Rows | 1,000 |
+| Valid Rows | 970 |
+| Expected Inserted | 300 |
+| Expected Updated | 600 |
+| Expected Unchanged | 70 |
+| Rejected Rows | 30 |
+
+Dry Run Result သည် အချိန်နှင့်အမျှ Database Data ပြောင်းလဲနိုင်သောကြောင့် Preview ပြီး Import အတည်ပြုသည့်အချိန်တွင် Key နှင့် Constraint များကို ထပ်မံစစ်ဆေးရမည်။
+
+### 12.9 CSV Data Validation and Transformation
+
+CSV Data များကို Target Table ထဲသို့ မထည့်မီ Validation လုပ်ရမည်။
+
+#### 12.9.1 File Validation
+
+- File Format
+- File Size
+- File Encoding
+- Delimiter
+- Header
+- Row Count
+- Column Count
+- Empty File
+- Malformed CSV
+- Duplicate Header
+
+#### 12.9.2 Column Validation
+
+- Data Type
+- Maximum Length
+- Decimal Precision
+- Date Format
+- Required/Nullable
+- Default Value
+- Allowed Value
+- Sensitive Field Policy
+
+#### 12.9.3 Row Validation
+
+- Primary Key
+- Unique Key
+- Duplicate Key
+- Required Field
+- Invalid Value
+- Relationship Integrity
+- Business Validation Rule
+
+#### 12.9.4 Data Transformation
+
+Mapping UI တွင် ခွင့်ပြုထားသော Transformation များကိုသာ အသုံးပြုခွင့်ပြုရမည်။
+
+ဥပမာ -
+
+- Trim Whitespace
+- Uppercase
+- Lowercase
+- Date Format Conversion
+- Decimal Conversion
+- Default Value Assignment
+- Approved Lookup Mapping
+
+User ပေးပို့သော Arbitrary Script၊ SQL သို့မဟုတ် Executable Code များကို Import အတွင်း Execute မလုပ်ရပါ။
+
+### 12.10 Staging and Batch Processing
+
+CSV Data များကို Target Table ထဲသို့ တိုက်ရိုက် Insert မလုပ်ဘဲ Staging Process ကို အသုံးပြုရန် အကြံပြုသည်။
+
+Staging သည် CSV Data များကို Target Table ထဲသို့ မထည့်မီ ယာယီသိမ်းဆည်းပြီး Validation နှင့် Duplicate Check ပြုလုပ်သည့်နေရာဖြစ်သည်။
+
+```mermaid
+flowchart TB
+    A[CSV Upload] --> B[Create Import Job]
+    B --> C[File Validation]
+    C --> D[Load Staging]
+    D --> E[Column and Row Validation]
+    E --> F[Duplicate Key Check]
+    F --> G[Dry Run]
+    G --> H{User Confirmed?}
+
+    H -->|No| I[Cancel Job]
+    H -->|Yes| J[Process Valid Rows]
+
+    J --> K[Batch Transaction]
+    K --> L[Insert / Update / Upsert]
+    L --> M[Create Outbox Events]
+    M --> N[Commit Batch]
+    N --> O[Update Import Summary]
+```
+
+#### 12.10.1 Batch Processing Rules
+
+- CSV Data များကို Configurable Batch Size ဖြင့် Process လုပ်ရန်။
+- Batch တစ်ခုစီတွင် Transaction Boundary သတ်မှတ်ရန်။
+- Batch တစ်ခု၏ Data နှင့် Outbox Event များကို တူညီသော Transaction အတွင်း Commit လုပ်ရန်။
+- Batch တစ်ခု Fail ဖြစ်ပါက ထို Batch ကို Rollback လုပ်နိုင်ရမည်။
+- Retry လုပ်ရာတွင် အောင်မြင်ပြီးသား Batch များကို ထပ်မံ Process မလုပ်ရပါ။
+- Import Job တစ်ခုစီအတွက် Progress နှင့် Batch Status ကို မှတ်တမ်းတင်ရန်။
+- Large CSV File များကို Memory ထဲတွင် အားလုံး Load မလုပ်ဘဲ Streaming/Chunk Processing အသုံးပြုရန်။
+
+#### 12.10.2 Partial Import Policy
+
+| Policy | Description |
+|---|---|
+| Reject Entire File | Row တစ်ခုခု Validation မအောင်မြင်ပါက Import တစ်ခုလုံးကို Reject လုပ်ရန် |
+| Import Valid Rows | Validation အောင်မြင်သော Row များကိုသာ Import လုပ်ပြီး Invalid Row များကို Error Report ထုတ်ရန် |
+
+မည်သည့် Policy ကို အသုံးပြုမည်ကို Import Configuration တွင် သတ်မှတ်ရမည်။
+
+Partial Import ဖြစ်ပါက Imported Row နှင့် Rejected Row များကို သီးခြားပြသရမည်။
+
+### 12.11 Import Job Management
+
+CSV Import သည် Large Data များအတွက် အချိန်ကြာနိုင်သည့်အတွက် Asynchronous Job အဖြစ် စီမံခန့်ခွဲရမည်။
+
+Import Job တစ်ခုစီတွင် အောက်ပါအချက်အလက်များ ပါဝင်ရမည်။
+
+| Field | Description |
+|---|---|
+| ImportJobId | Import Job Unique ID |
+| SourceFileId | Upload လုပ်ထားသော CSV File ID |
+| MappingId | အသုံးပြုထားသော Mapping ID |
+| MappingVersion | Mapping Version |
+| TargetMode | CreateNewTable / ExistingTable |
+| TargetObjectId | Target Data Object ID |
+| ImportMode | InsertOnly / UpdateOnly / Upsert |
+| EvaluationMode | Real-Time / Historical / ImportOnly |
+| Status | Current Job Status |
+| TotalRows | CSV Row အရေအတွက် |
+| ProcessedRows | Process လုပ်ပြီးသော Row အရေအတွက် |
+| InsertedRows | Insert လုပ်ပြီးသော Row အရေအတွက် |
+| UpdatedRows | Update လုပ်ပြီးသော Row အရေအတွက် |
+| UnchangedRows | Data မပြောင်းလဲသော Row အရေအတွက် |
+| RejectedRows | Reject ဖြစ်သော Row အရေအတွက် |
+| CreatedAt | Job Created Time |
+| CompletedAt | Job Completed Time |
+| CreatedBy | Job စတင်သူ |
+| CorrelationId | Request Trace ID |
+
+#### 12.11.1 Import Job Status
+
+| Status | Description |
+|---|---|
+| Pending | Job စောင့်ဆိုင်းနေသည်။ |
+| Validating | File နှင့် Mapping Validation လုပ်နေသည်။ |
+| Provisioning | New Table ဖန်တီးနေသည်။ |
+| Staging | CSV Data ကို Staging ထဲသို့ Load လုပ်နေသည်။ |
+| Importing | Target Table ထဲသို့ Data Import လုပ်နေသည်။ |
+| Completed | Import အောင်မြင်စွာ ပြီးဆုံးသည်။ |
+| CompletedWithErrors | Valid Row များ Import လုပ်ပြီး Error Row များ ကျန်ရှိသည်။ |
+| Failed | Job မအောင်မြင်ပါ။ |
+| Cancelled | User သို့မဟုတ် System မှ Cancel လုပ်ထားသည်။ |
+
+### 12.12 Idempotency, Retry and Concurrency
+
+Import Job များကို Retry လုပ်သည့်အခါ Duplicate Data သို့မဟုတ် Duplicate Event မဖြစ်စေရန် Idempotency ကို ပံ့ပိုးရမည်။
+
+#### 12.12.1 Idempotency
+
+- Import Request တစ်ခုစီတွင် Idempotency Key ရှိရမည်။
+- Import Job ID ကို သီးခြားသတ်မှတ်ရမည်။
+- Batch ID နှင့် Row Key များကို မှတ်တမ်းတင်ရမည်။
+- Retry ဖြစ်ပါက အောင်မြင်ပြီးသား Batch များကို ထပ်မံ Insert မလုပ်ရပါ။
+- Outbox Event များတွင် Unique Event ID ရှိရမည်။
+- Consumer Worker များသည် Duplicate Event ရောက်လာပါက Idempotent Processing လုပ်နိုင်ရမည်။
+
+#### 12.12.2 Concurrent Import
+
+Target Table တစ်ခုတည်းကို Import Job အများအပြားက တစ်ချိန်တည်း Update လုပ်နိုင်သည့်အခြေအနေကို ကိုင်တွယ်ရမည်။
+
+- Database Primary Key/Unique Constraint ကို အသုံးပြုရန်။
+- Upsert ကို Database Transaction နှင့် Concurrency-safe Operation အဖြစ် ဆောင်ရွက်ရန်။
+- Deadlock ဖြစ်ပါက Controlled Retry ပြုလုပ်ရန်။
+- Import Job တစ်ခုစီ၏ Batch Transaction ကို သီးခြားထိန်းသိမ်းရန်။
+- လိုအပ်ပါက Target Object အလိုက် Import Lock သို့မဟုတ် Concurrency Policy သတ်မှတ်ရန်။
+- Concurrent Update ဖြစ်ပါက Last Write Wins သို့မဟုတ် Version-based Conflict Resolution Policy ကို သတ်မှတ်ရန်။
+
+### 12.13 Transactional Outbox Integration
+
+CSV Import မှ Target Table Data ပြောင်းလဲမှုများသည် AML Rule Engine အတွက် Event Source ဖြစ်နိုင်သည်။
+
+ထို့ကြောင့် Target Data နှင့် Outbox Event ကို တူညီသော Database Transaction အတွင်း Commit လုပ်ရမည်။
+
+```mermaid
+sequenceDiagram
+    participant UI as Import UI
+    participant IW as Import Worker
+    participant DB as AML Database
+    participant T as Target Table
+    participant O as Outbox
+    participant P as Outbox Publisher
+    participant MQ as RabbitMQ
+    participant RW as Rule Worker
+
+    UI->>IW: Start Import Job
+    IW->>DB: Begin Transaction
+    IW->>T: Insert / Update Records
+    IW->>O: Create Data Change Events
+    IW->>DB: Commit Transaction
+
+    P->>O: Read Pending Events
+    P->>MQ: Publish Events
+    MQ-->>P: Publisher Confirm
+    P->>O: Mark Published
+
+    MQ->>RW: Deliver Event
+    RW->>RW: Resolve and Execute Rules
+```
+
+#### 12.13.1 Event Generation Rules
+
+| Data Operation | Event Type | Snapshot |
+|---|---|---|
+| INSERT | INSERT | After Snapshot |
+| UPDATE | UPDATE | Before/After Snapshot |
+| DELETE | DELETE | Before Delete Snapshot |
+
+Event Generation Rules:
+
+1. Target Data Commit အောင်မြင်သော Row များအတွက်သာ Event ထုတ်ရမည်။
+2. Rejected Row များအတွက် Data Change Event မထုတ်ရပါ။
+3. INSERT ဖြစ်ပါက After Snapshot ကို သိမ်းဆည်းရမည်။
+4. UPDATE ဖြစ်ပါက Before/After Snapshot ကို သိမ်းဆည်းရမည်။
+5. DELETE ဖြစ်ပါက Record မဖျက်မီ Before Snapshot ကို သိမ်းဆည်းရမည်။
+6. Upsert တွင် Key ရှိပြီးသားဖြစ်ပါက UPDATE Event ထုတ်ရမည်။
+7. Upsert တွင် Key မရှိသေးပါက INSERT Event ထုတ်ရမည်။
+8. Data မပြောင်းလဲပါက မလိုအပ်သော UPDATE Event မထုတ်သင့်ပါ။
+9. Target Data နှင့် Outbox Event ကို တူညီသော Transaction အတွင်း Commit လုပ်ရမည်။
+10. Event Publish Retry ဖြစ်ပါက Duplicate Event မဖြစ်စေရန် Unique Event ID နှင့် Idempotency ကို အသုံးပြုရမည်။
+
+#### 12.13.2 Evaluation Mode
+
+CSV Import မှ Data Change Event များကို Rule Engine သို့ ပို့မည်/မပို့မည်ကို Evaluation Mode ဖြင့် ထိန်းချုပ်ရမည်။
+
+| Evaluation Mode | Description |
+|---|---|
+| EvaluateAsRealTime | Import မှ Data Change Event များကို Real-Time Rule Execution အတွက် Publish လုပ်ရန် |
+| HistoricalBatchReview | Historical Data များကို Batch Review အဖြစ် သီးခြားစစ်ဆေးရန် |
+| ImportOnly | Data ကိုသာ Import လုပ်ပြီး Real-Time Rule Event မထုတ်ရန် |
+
+`ImportOnly` သည် Data Import အောင်မြင်သော်လည်း Real-Time Rule Execution Event မထုတ်သည့် Mode ဖြစ်သည်။
+
+`HistoricalBatchReview` သည် Historical Data များကို ပုံမှန် Real-Time Alert များနှင့် ခွဲခြား၍ Batch Review လုပ်ရန် အသုံးပြုသည်။
+
+### 12.14 Replace Dataset Mode
+
+`Replace Dataset` ကို လိုအပ်ပါက သီးခြား Import Mode အဖြစ် ပံ့ပိုးနိုင်သည်။
+
+ဤ Mode သည် CSV ထဲတွင် မပါဝင်တော့သော ရှိပြီးသား Record များကို ဖျက်နိုင်သောကြောင့် Upsert နှင့် မတူညီပါ။
+
+Replace Dataset Mode တွင် -
+
+- CSV ထဲတွင် ပါဝင်သော Key များကို Insert/Update လုပ်ရမည်။
+- CSV ထဲတွင် မပါဝင်သော Record များကို သတ်မှတ်ထားသော Scope အတွင်း Delete လုပ်နိုင်သည်။
+- Delete မလုပ်မီ Before Snapshot ကို Outbox ထဲတွင် သိမ်းဆည်းရမည်။
+- DELETE Event ကို Transactional Outbox မှတစ်ဆင့် Publish လုပ်ရမည်။
+- User ၏ သီးခြား Permission နှင့် Confirmation လိုအပ်ရမည်။
+- Replace Scope ကို မသတ်မှတ်ဘဲ Entire Table ကို အလိုအလျောက် Replace မလုပ်ရပါ။
+
+Default Import Mode အဖြစ် Replace Dataset ကို မသတ်မှတ်ရပါ။
+
+### 12.15 Relationship Mapping
+
+Mapping UI တွင် Table များအကြား Logical Relationship များကို သတ်မှတ်နိုင်ရမည်။
+
+ဥပမာ -
+
+Customer တစ်ဦးတွင် Account အများအပြားရှိနိုင်ပြီး Account တစ်ခုတွင် Transaction အများအပြားရှိနိုင်သည်။
 
 ```mermaid
 erDiagram
     CUSTOMERS ||--o{ EXTERNAL_ACCOUNTS : has
     EXTERNAL_ACCOUNTS ||--o{ EXTERNAL_TRANSACTIONS : contains
-    CUSTOMERS { string CustomerId PK }
-    EXTERNAL_ACCOUNTS { string ExternalAccountId PK
-                        string CustomerId FK }
-    EXTERNAL_TRANSACTIONS { string ExternalTransactionId PK
-                            string ExternalAccountId FK
-                            decimal Amount }
+
+    CUSTOMERS {
+        string CustomerId PK
+    }
+
+    EXTERNAL_ACCOUNTS {
+        string ExternalAccountId PK
+        string CustomerId FK
+    }
+
+    EXTERNAL_TRANSACTIONS {
+        string ExternalTransactionId PK
+        string ExternalAccountId FK
+        decimal Amount
+    }
 ```
 
-#### ER Diagram Entity နှင့် Relationship ရှင်းလင်းချက်
+#### Relationship Metadata
 
-| Entity / Field | ဘာအတွက် အသုံးပြုသလဲ |
+| Field | Description |
 |---|---|
-| CUSTOMERS | External Customer အချက်အလက်များကို ကိုယ်စားပြုသော Entity ဖြစ်သည်။ |
-| CUSTOMERS.CustomerId (PK) | Customer တစ်ဦးချင်းကို သီးခြားခွဲခြားသတ်မှတ်သည့် Primary Key ဖြစ်သည်။ |
-| EXTERNAL_ACCOUNTS | External System မှ ရရှိသော Account အချက်အလက်များကို သိမ်းဆည်းသည့် Entity ဖြစ်သည်။ |
-| EXTERNAL_ACCOUNTS.ExternalAccountId (PK) | External Account တစ်ခုချင်းကို သီးခြားသတ်မှတ်သည့် Primary Key ဖြစ်သည်။ |
-| EXTERNAL_ACCOUNTS.CustomerId (FK) | Account သည် မည်သည့် Customer နှင့် သက်ဆိုင်သည်ကို ချိတ်ဆက်သည့် Foreign Key ဖြစ်သည်။ |
-| EXTERNAL_TRANSACTIONS | External Account များနှင့် သက်ဆိုင်သော Transaction Data များကို သိမ်းဆည်းသည့် Entity ဖြစ်သည်။ |
-| EXTERNAL_TRANSACTIONS.ExternalTransactionId (PK) | Transaction တစ်ခုချင်းကို သီးခြားသတ်မှတ်သည့် Primary Key ဖြစ်သည်။ |
-| EXTERNAL_TRANSACTIONS.ExternalAccountId (FK) | Transaction ကို သက်ဆိုင်ရာ External Account နှင့် ချိတ်ဆက်သည့် Foreign Key ဖြစ်သည်။ |
-| EXTERNAL_TRANSACTIONS.Amount | Transaction Amount ကို သိမ်းဆည်းသည့် Decimal Field ဖြစ်သည်။ |
-| CUSTOMERS → EXTERNAL_ACCOUNTS (1-to-many) | Customer တစ်ဦးတွင် External Account အများအပြား ရှိနိုင်သည်။ Account တစ်ခုသည် Customer တစ်ဦးနှင့် သက်ဆိုင်သည်။ |
-| EXTERNAL_ACCOUNTS → EXTERNAL_TRANSACTIONS (1-to-many) | Account တစ်ခုတွင် Transaction အများအပြား ရှိနိုင်သည်။ Transaction တစ်ခုသည် Account တစ်ခုနှင့် သက်ဆိုင်သည်။ |
+| RelationshipId | Relationship Unique ID |
+| ParentObjectId | Parent Table/Object |
+| ParentColumn | Parent Key Column |
+| ChildObjectId | Child Table/Object |
+| ChildColumn | Child Reference Column |
+| Cardinality | One-to-One / One-to-Many / Many-to-One |
+| Required | Relationship မဖြစ်မနေ လိုအပ်ခြင်းရှိ/မရှိ |
+| ReferentialPolicy | Parent/Child Relationship Validation Policy |
+| Status | Active / Inactive |
 
-**အသုံးပြုပုံ:** ဤ Relationship များကို Mapping UI/Relationship Catalog တွင် Logical Relationship အဖြစ် မှတ်တမ်းတင်ပြီး Rule Builder မှ Related Table Field များ ရွေးချယ်နိုင်ရန်၊ Runtime Query Plan တွင် မှန်ကန်သော Join လမ်းကြောင်း ထုတ်ပေးနိုင်ရန် အသုံးပြုသည်။
+Relationship များကို Logical Metadata အဖြစ် သိမ်းဆည်းရမည်။
 
+Rule Builder တွင် Related Table Field များကို ရွေးချယ်နိုင်ပြီး Rule Compiler က Validated Relationship Graph အပေါ်မူတည်၍ Join Plan ထုတ်ပေးရမည်။
 
-Relationship Metadata တွင် Parent Object/Column၊ Child Object/Column၊ Cardinality၊ Required/Optional နှင့် Referential Integrity Policy ပါဝင်ရမည်။ Database Foreign Key Constraint ကို ဖန်တီးခြင်းသည် Physical Design Decision ဖြစ်သော်လည်း Logical Relationship Metadata ကို မဖြစ်မနေ သိမ်းဆည်းရမည်။ Rule Builder တွင် Related Table Field များကို ရွေးချယ်နိုင်ပြီး Compiler က Validated Relationship Graph အပေါ်မူတည်၍ Join Plan ထုတ်ပေးရမည်။ User ရေးသားသော Join SQL ကို လက်မခံရပါ။
+User ရေးသားသော Arbitrary JOIN SQL ကို လက်မခံရပါ။
 
-### 12.6 CSV Import Processing
+### 12.16 Metadata Catalog Integration
 
-CSV Import ကို Asynchronous Job အဖြစ် ဆောင်ရွက်ရန် အကြံပြုသည်။
+Mapping UI မှ ဖန်တီးထားသော Table၊ Column နှင့် Relationship များကို Rule Metadata Catalog တွင် Register လုပ်ရမည်။
 
-```mermaid
-flowchart LR
-    A[Upload CSV] --> B[Create Import Job]
-    B --> C[Validate File and Header]
-    C --> D[Load Staging]
-    D --> E[Validate Rows and Relationships]
-    E --> F{Valid Rows?}
-    F -- Yes --> G[Transform and Load Target]
-    F -- Partial --> G
-    F -- No --> H[Reject Import]
-    G --> I[Publish Object as Rule-Available]
-    H --> J[Error Report]
-```
+Metadata Catalog တွင် အနည်းဆုံး အောက်ပါအချက်များ ပါဝင်ရမည်။
 
-#### Diagram Component ရှင်းလင်းချက်
-
-| Component / Step | ဘာအတွက် အသုံးပြုသလဲ |
+| Metadata | Description |
 |---|---|
-| Upload CSV | User က CSV File ကို Import အတွက် Upload လုပ်သည်။ |
-| Create Import Job | Import Request အတွက် Job ID၊ Status နှင့် Idempotency Context ဖန်တီးသည်။ |
-| Validate File and Header | File Size၊ Encoding၊ Delimiter၊ Header နှင့် Column Structure ကို စစ်ဆေးသည်။ |
-| Load Staging | CSV Row များကို Target Table မဟုတ်သေးသော Staging Table ထဲသို့ Load လုပ်သည်။ |
-| Validate Rows and Relationships | Row Data Type၊ Required Field၊ Duplicate Key နှင့် Parent/Child Relationship များကို စစ်ဆေးသည်။ |
-| Valid Rows? | Validation ရလဒ်အပေါ်မူတည်၍ အားလုံးမှန်/တစ်စိတ်တစ်ပိုင်းမှန်/အားလုံးမှား ဆုံးဖြတ်သည်။ |
-| Transform and Load Target | လက်ခံနိုင်သော Row များကို Mapping Rule အတိုင်း Transform လုပ်ပြီး Target Table ထဲသို့ ထည့်သွင်းသည်။ |
-| Reject Import | လက်ခံနိုင်သော Row မရှိပါက Import ကို ပယ်ချသည်။ |
-| Publish Object as Rule-Available | Import နှင့် Metadata Approval အားလုံး ပြီးဆုံးပြီးမှ Object ကို Rule Builder တွင် ရွေးချယ်နိုင်အောင် ပြုလုပ်သည်။ |
-| Error Report | Reject ဖြစ်သော Row/Column၊ Row Number နှင့် Error Code များကို Report ထုတ်ပေးသည်။ |
+| LogicalObjectId | Logical Object Unique ID |
+| LogicalObjectName | Rule Builder တွင် ပြသမည့် Object Name |
+| PhysicalSchema | Managed Schema |
+| PhysicalTable | Actual Database Table |
+| MappingId | Mapping Definition ID |
+| MappingVersion | Mapping Version |
+| SchemaVersion | Physical Schema Version |
+| PrimaryKeyDefinition | Primary Key Metadata |
+| SupportedOperations | INSERT / UPDATE / DELETE |
+| ColumnMetadata | Column Name, Data Type, Nullable |
+| SensitiveFieldIndicator | Sensitive Field သတ်မှတ်ချက် |
+| RelationshipMetadata | Parent/Child Relationship |
+| ProvisioningState | Table Provisioning Status |
+| ValidationStatus | Metadata Validation Status |
+| ApprovalStatus | Metadata Approval Status |
 
-**Flow အဓိပ္ပာယ်:** CSV ကို အရင် Staging ထဲသို့ Load လုပ်ပြီး Validation ပြုလုပ်သည်။ Valid Row များကိုသာ Target Table သို့ ထည့်သွင်းပြီး Import/Metadata Approval ပြီးမှ Rule-Available အဖြစ် Publish လုပ်သည်။ Partial Validation ဖြစ်ပါက လက်ခံမည့် Row နှင့် Reject လုပ်မည့် Row Policy ကို Import Configuration အတိုင်း ကိုင်တွယ်ရမည်။
+#### Metadata Availability Rules
 
+- Create New Table Mode တွင် Provisioning အောင်မြင်ပြီး Metadata Registration ပြီးရမည်။
+- Metadata Validation နှင့် Approval မပြီးမချင်း Rule Builder တွင် မပြသရပါ။
+- Existing Table Mode တွင် ရှိပြီးသား Metadata Approval ကို စစ်ဆေးရမည်။
+- Approved Existing Table တစ်ခုအတွက် CSV Import တစ်ကြိမ်စီတိုင်း Metadata Approval အသစ် မလိုအပ်ပါ။
+- Schema Change သို့မဟုတ် Mapping Change ဖြစ်ပါက သက်ဆိုင်ရာ Validation/Approval ပြန်လည်လုပ်ဆောင်ရမည်။
+- Data Import အောင်မြင်ခြင်းနှင့် Rule Builder Availability သည် သီးခြားအခြေအနေများဖြစ်သည်။
 
-- File Size၊ Row Count၊ Encoding၊ Delimiter နှင့် Column Count ကန့်သတ်ရန်။
-- Staging Table သို့ အရင် Load လုပ်ရန်။
-- Data Type၊ Required Field၊ Length၊ Duplicate Key နှင့် Relationship Validation လုပ်ရန်။
-- Invalid Row များကို Row Number၊ Column နှင့် Error Code ဖြင့် Report ထုတ်ရန်။
-- Insert၊ Upsert သို့မဟုတ် Replace Dataset Import Mode ကို ရှင်းလင်းစွာ သတ်မှတ်ရန်။
-- Import Job ID နှင့် Idempotency Key ထားရန်။
-- Import အောင်မြင်ပြီးမှသာ Target Object ကို Rule Metadata Catalog တွင် Available လုပ်ရန်။
-- CSV File များကို Encryption ဖြင့် Temporary Storage တွင် ထိန်းသိမ်းပြီး Retention ပြည့်လျှင် ဖယ်ရှားရန်။
+### 12.17 Mapping Versioning and Schema Compatibility
 
-### 12.6A CSV Import and Transactional Outbox Integration
+Mapping Definition နှင့် Physical Table Schema များကို Version ဖြင့် ထိန်းသိမ်းရမည်။
 
-CSV Import Worker သည် Rule Engine အတွက် Event Source တစ်ခုလည်း ဖြစ်သည်။ ထို့ကြောင့် Import Worker က Target Table သို့ Data ထည့်သွင်း/ပြင်ဆင်သည့်အခါ Outbox Event ကိုပါ တစ်ပြိုင်နက် ဖန်တီးရမည်။
+အောက်ပါအချက်များကို Version Control လုပ်ရမည်။
 
-```mermaid
-sequenceDiagram
-    participant UI as Import UI
-    participant IW as CSV Import Worker
-    participant DB as AML Database
-    participant T as Target Table
-    participant O as OutboxEvents
-    participant P as Outbox Publisher
-    participant MQ as RabbitMQ
+- Mapping Definition
+- Column Mapping
+- Data Type
+- Primary Key Definition
+- Relationship Definition
+- Physical Schema
+- Schema Version
+- Approval Status
 
-    UI->>IW: Start Import Job + Evaluation Mode
-    IW->>DB: Begin batch transaction
-    IW->>T: Insert/Update valid rows
-    IW->>O: Insert matching INSERT/UPDATE/DELETE events with snapshots
-    IW->>DB: Commit batch
-    P->>O: Claim pending events
-    P->>MQ: Publish events
-    MQ-->>P: Publisher Confirm
-    P->>O: Mark Published
-```
+Published Rule များသည် အသုံးပြုထားသော Metadata/Schema Version ကို Reference လုပ်ရမည်။
 
-- Target Table ထဲသို့ အောင်မြင်စွာ Commit ဖြစ်သော Row များအတွက်သာ Event ထုတ်ရမည်။
-- Rejected Row များအတွက် Rule Change Event မထုတ်ရပါ။
-- Batch တစ်ခု၏ Target Data နှင့် Outbox Event များကို တူညီသော Transaction အတွင်း Commit လုပ်ရမည်။
-- Import Retry ဖြစ်ပါက Import Job ID၊ Row Key နှင့် Idempotency Key ဖြင့် Duplicate Insert/Event မဖြစ်စေရ။
-- `HistoricalBatchReview` နှင့် `ImportOnly` Mode များတွင် Real-Time Event ထုတ်မထုတ်ကို Import Policy က ထိန်းချုပ်ရမည်။
-- Managed Table တစ်ခုကို Rule-Available ဖြစ်စေရန် Metadata Registration/Approval ပြီးရမည်။ Event ထုတ်နိုင်ခြင်းနှင့် Rule Builder တွင် Object ရွေးချယ်နိုင်ခြင်းသည် သီးခြားအခြေအနေများဖြစ်သည်။
+Schema Change မလုပ်မီ အသုံးပြုနေသော Published Rule များအပေါ် Impact Analysis လုပ်ရမည်။
 
-### 12.7 Mapping Metadata Integration with Rule Builder
+Column Rename၊ Drop၊ Data Type Change နှင့် Primary Key Change များကို Controlled Migration Process ဖြင့်သာ ဆောင်ရွက်ရမည်။
 
-Mapping UI မှ ဖန်တီးထားသော Table၊ Column နှင့် Relationship များကို Rule Metadata Catalog သို့ Register လုပ်ရမည်။ Catalog တွင် Logical Object ID၊ Physical Table Mapping၊ Mapping Version၊ Evaluation Level Compatibility၊ Primary Key၊ Column Data Type၊ Sensitive Field Flag၊ Relationship နှင့် Import Availability ပါဝင်ရမည်။
+### 12.18 External Rule API Integration
 
-Rule Builder ၏ Trigger Tab တွင် Mapped Table များကို Trigger Object အဖြစ် ရွေးချယ်နိုင်ရမည်။ Condition Tab တွင် ထို Table ၏ Field များနှင့် Relationship မှတစ်ဆင့် ချိတ်ဆက်ထားသော Related Table Field များကို ရွေးချယ်နိုင်ရမည်။ Runtime Query Plan ကို Metadata Whitelist၊ Relationship Graph နှင့် Parameterized Query များအပေါ် အခြေခံ၍ ထုတ်ပေးရမည်။
+Rule Create/Publish လုပ်ပြီးနောက် External System မှ အသုံးပြုရန် Stable `Rule API ID` တစ်ခု Generate လုပ်ပေးရမည်။
 
-### 12.8 Mapping Versioning and Schema Compatibility
+Rule API ID သည် External Integration အတွက် Public Identifier ဖြစ်ပြီး Authentication Secret မဟုတ်ပါ။
 
-- Mapping Definition ကို Version ဖြင့် ထိန်းသိမ်းရန်။
-- Published Rule သည် အသုံးပြုသည့် Mapping/Metadata Version ကို Reference လုပ်ရန်။
-- Column Rename/Drop/Type Change များမပြုမီ အသုံးပြုနေသော Rule များအပေါ် Impact Analysis လုပ်ရန်။
-- Breaking Schema Change ဖြစ်ပါက Rule ကို Revalidate/Republish မလုပ်မီ Runtime တွင် အလိုအလျောက် မပြောင်းလဲစေရန်။
+Rule API ID သည် Rule Version အသစ် Publish လုပ်သော်လည်း မပြောင်းလဲသင့်ပါ။
 
-### 12.9 External Rule API ID
+External System သည် Rule API ID ကို အသုံးပြုပြီး AML Rule ကို Invoke လုပ်နိုင်ရမည်။
 
-Rule Create လုပ်ပြီးနောက် System သည် External System မှ အသုံးပြုရန် Stable **Rule API ID** တစ်ခု Generate လုပ်ပေးရမည်။ Rule API ID ကို Rule Builder ၏ Trigger Tab တွင် ပြသရမည်။ ၎င်းသည် External Integration အတွက် Public Identifier ဖြစ်ပြီး Authentication Secret မဟုတ်ပါ။ Rule ID နှင့် Rule API ID ကို သီးခြားထားရန် အကြံပြုသည်။ Rule Version အသစ် Publish လုပ်သော်လည်း Rule API ID မပြောင်းလဲရပါ။
-
-External System သည် Rule API ID ကို AML API နှင့် Register/Configure လုပ်ထားပြီး သတ်မှတ်ထားသောအချိန်တွင် Rule ကို Invoke လုပ်နိုင်ရမည်။ API သည် Rule API ID မှ Rule ID နှင့် Published Version ကို Resolve လုပ်ပြီး AML Database ထဲရှိ Mapped Data ကို ဖတ်ကာ Trigger နှင့် Conditions ကို Evaluate လုပ်မည်။ ပြီးနောက် Matched/NotMatched Result ကို External System သို့ ပြန်ပေးရမည်။
+#### 12.18.1 Rule API Flow
 
 ```mermaid
 sequenceDiagram
@@ -1802,40 +2431,21 @@ sequenceDiagram
     participant API as AML Rule API
     participant REG as Rule API Registry
     participant ENG as Rule Execution Engine
-    participant DB as AML Mapped Tables
+    participant DB as AML Database
+
     EXT->>API: Evaluate using RuleApiId and Target Key
-    API->>REG: Resolve RuleApiId and authorize caller
+    API->>API: Authenticate and Authorize Caller
+    API->>REG: Resolve RuleApiId
     REG-->>API: RuleId and Published Version
     API->>ENG: Evaluation Request
-    ENG->>DB: Load mapped target and related data
+    ENG->>DB: Load Target and Related Data
     DB-->>ENG: Evaluation Context
     ENG->>ENG: Evaluate Trigger and Conditions
-    ENG-->>API: Matched or NotMatched
-    API-->>EXT: Evaluation Result
+    ENG-->>API: Evaluation Result
+    API-->>EXT: Matched / NotMatched Result
 ```
 
-#### Sequence Diagram Participant ရှင်းလင်းချက်
-
-| Participant | ဘာအတွက် အသုံးပြုသလဲ |
-|---|---|
-| External System | Rule API ID နှင့် Evaluation Target Key ကို အသုံးပြုပြီး AML Rule ကို Invoke လုပ်သည့် ပြင်ပ Application ဖြစ်သည်။ |
-| AML Rule API | External Request ကို လက်ခံ၊ Authenticate/Authorize လုပ်ငန်းစဉ်ကို စတင်ပြီး Rule Evaluation Result ကို ပြန်ပေးသည့် API Boundary ဖြစ်သည်။ |
-| Rule API Registry | Rule API ID ကို သက်ဆိုင်ရာ Rule ID နှင့် Published Version သို့ Resolve လုပ်ပြီး Caller Authorization Mapping ကို ထိန်းသိမ်းသည်။ |
-| Rule Execution Engine | Resolved Rule Version ကို အသုံးပြု၍ Trigger နှင့် Condition များကို Evaluate လုပ်သည်။ |
-| AML Mapped Tables | Evaluation Target နှင့် Related Data များကို သိမ်းဆည်းထားသော AML Database Table များဖြစ်သည်။ |
-
-**Message Flow ရှင်းလင်းချက်**
-
-1. External System သည် RuleApiId နှင့် Target Key ပါဝင်သော Evaluation Request ကို AML Rule API သို့ ပေးပို့သည်။
-2. AML Rule API သည် Rule API Registry မှ Rule API ID ကို Resolve လုပ်ပြီး Caller ကို Authorize လုပ်သည်။
-3. Registry သည် သက်ဆိုင်ရာ Rule ID နှင့် Published Version ကို ပြန်ပေးသည်။
-4. API သည် Evaluation Request ကို Rule Execution Engine သို့ ပေးပို့သည်။
-5. Engine သည် AML Mapped Tables မှ Target နှင့် Related Data များကို ဖတ်ယူပြီး Evaluation Context တည်ဆောက်သည်။
-6. Engine သည် Trigger နှင့် Condition များကို Evaluate လုပ်ပြီး Matched/NotMatched Result ကို API သို့ ပြန်ပေးသည်။
-7. AML Rule API သည် Evaluation Result ကို External System သို့ ပြန်ပေးသည်။
-
-
-Request Example:
+#### 12.18.2 Rule API Request Example
 
 ```json
 {
@@ -1843,14 +2453,16 @@ Request Example:
   "externalSystemId": "EXT-SYSTEM-01",
   "evaluationTarget": {
     "object": "ExternalAccounts",
-    "key": { "ExternalAccountId": "EXT-1001" }
+    "key": {
+      "ExternalAccountId": "EXT-1001"
+    }
   },
   "correlationId": "ext-corr-000123",
   "idempotencyKey": "EXT-SYSTEM-01-REQ-000123"
 }
 ```
 
-Response Example:
+#### 12.18.3 Rule API Response Example
 
 ```json
 {
@@ -1864,201 +2476,374 @@ Response Example:
 }
 ```
 
-`status` သည် Request Processing State ဖြစ်ပြီး `matchStatus` သည် Business Evaluation Result ဖြစ်သည်။ `matchStatus` တွင် Matched၊ NotMatched၊ Pending၊ Error တို့ကို အသုံးပြုနိုင်သည်။
+`status` သည် API Request Processing State ဖြစ်ပြီး `matchStatus` သည် Business Rule Evaluation Result ဖြစ်သည်။
 
-Synchronous Evaluation သည် သတ်မှတ်ထားသော API Timeout အတွင်း ပြီးနိုင်သည့် Rule များအတွက်သာ သင့်လျော်သည်။ ကြာချိန်မသေချာသော သို့မဟုတ် High Volume Evaluation များအတွက် `202 Accepted` နှင့် Request ID ပြန်ပေးပြီး Result Endpoint သို့မဟုတ် Authenticated Webhook ဖြင့် Result ရယူသည့် Asynchronous Pattern ကို အသုံးပြုရမည်။
+Rule API သည် Synchronous နှင့် Asynchronous Evaluation နှစ်မျိုးကို ပံ့ပိုးနိုင်ရမည်။
 
-Rule API Registry တွင် RuleApiId၊ RuleId၊ Enabled၊ AllowedExternalSystemId၊ Version Policy၊ CreatedAt၊ ExpiresAt နှင့် LastUsedAt တို့ကို ထိန်းသိမ်းရမည်။ API ID သည် Secret မဟုတ်သောကြောင့် OAuth2 Client Credentials၊ mTLS သို့မဟုတ် Enterprise Authentication ဖြင့် Caller ကို Authenticate လုပ်ပြီး Per-System Authorization၊ Rate Limit နှင့် Audit ထည့်သွင်းရမည်။
+- Synchronous: သတ်မှတ်ထားသော Timeout အတွင်း ပြီးနိုင်သော Evaluation များအတွက်။
+- Asynchronous: ကြာချိန်မသေချာသော သို့မဟုတ် High Volume Evaluation များအတွက်။ Request ID ပြန်ပေးပြီး Result Endpoint သို့မဟုတ် Authenticated Webhook ဖြင့် Result ရယူနိုင်ရမည်။
 
-## 13. API Design
+#### 12.18.4 Rule API Security
 
-API သည် Rule Management နှင့် Rule Invocation အတွက်သာ တာဝန်ယူရမည်။
+- OAuth2 Client Credentials သို့မဟုတ် mTLS ဖြင့် Caller Authentication လုပ်ရန်။
+- External System တစ်ခုစီအတွက် သီးခြား Authorization သတ်မှတ်ရန်။
+- Rule API ID ကို Secret အဖြစ် မသတ်မှတ်ရန်။
+- Rate Limit နှင့် Request Size Limit သတ်မှတ်ရန်။
+- Idempotency Key နှင့် Correlation ID အသုံးပြုရန်။
+- Request/Response Audit Log ထားရှိရန်။
+- Sensitive Data များကို API Response တွင် မလိုအပ်ဘဲ မထည့်သွင်းရန်။
+- Caller တစ်ခုသည် ခွင့်ပြုထားသော Rule များကိုသာ Invoke လုပ်နိုင်ရန်။
 
-### 12.1 Rule Management Endpoints
+### 12.19 API Endpoints
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| POST | `/api/rules` | Rule အသစ်ဖန်တီးရန် |
-| GET | `/api/rules/{ruleId}` | Rule Detail ရယူရန် |
-| GET | `/api/rules` | Rule များကို Search/List လုပ်ရန် |
-| PUT | `/api/rules/{ruleId}/trigger` | Draft Trigger ပြင်ဆင်ရန် |
-| PUT | `/api/rules/{ruleId}/condition` | Draft Condition Reference/Definition ပြင်ဆင်ရန် |
-| PUT | `/api/rules/{ruleId}/action` | Draft Action ပြင်ဆင်ရန် |
-| POST | `/api/rules/{ruleId}/validate` | Rule Validate လုပ်ရန် |
-| POST | `/api/rules/{ruleId}/publish` | Rule Version Publish လုပ်ရန် |
-| POST | `/api/rules/{ruleId}/pause` | Rule ယာယီရပ်ရန် |
-| POST | `/api/rules/{ruleId}/resume` | Rule ပြန်လည်ဖွင့်ရန် |
-| POST | `/api/rules/{ruleId}/retire` | Rule Retire လုပ်ရန် |
-| GET | `/api/rules/{ruleId}/versions` | Rule Version များ ရယူရန် |
-
-### 12.2 Data Import and Mapping Endpoints
+#### 12.19.1 CSV Import APIs
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/api/data-imports` | CSV Import Job ဖန်တီးရန် |
-| GET | `/api/data-imports/{jobId}` | Import Status ရယူရန် |
-| GET | `/api/data-imports/{jobId}/errors` | Rejected Row/Error များ ရယူရန် |
+| POST | `/api/data-imports` | CSV Upload နှင့် Import Job ဖန်တီးရန် |
+| GET | `/api/data-imports/{jobId}` | Import Job Status ရယူရန် |
+| GET | `/api/data-imports/{jobId}/summary` | Import Summary ရယူရန် |
+| GET | `/api/data-imports/{jobId}/errors` | Rejected Row/Error ရယူရန် |
+| POST | `/api/data-imports/{jobId}/dry-run` | Import Dry Run ပြုလုပ်ရန် |
+| POST | `/api/data-imports/{jobId}/confirm` | Import အတည်ပြုရန် |
+| POST | `/api/data-imports/{jobId}/cancel` | Import Job Cancel လုပ်ရန် |
+| POST | `/api/data-imports/{jobId}/retry` | Retry ခွင့်ပြုထားသော Failed Batch များကို ပြန်လုပ်ရန် |
+
+#### 12.19.2 Mapping APIs
+
+| Method | Endpoint | Purpose |
+|---|---|---|
 | POST | `/api/data-mappings` | Mapping Definition ဖန်တီးရန် |
 | GET | `/api/data-mappings/{mappingId}` | Mapping Detail ရယူရန် |
-| POST | `/api/data-mappings/{mappingId}/validate` | Mapping Validate လုပ်ရန် |
-| POST | `/api/data-mappings/{mappingId}/provision` | Managed Table/Relationship ဖန်တီးရန် |
-| POST | `/api/data-mappings/{mappingId}/imports` | Mapping အပေါ် CSV Import စတင်ရန် |
-| GET | `/api/data-objects` | Rule တွင် အသုံးပြုနိုင်သော Mapped Object များ |
-| GET | `/api/data-objects/{objectId}/relationships` | Object Relationship များ |
+| PUT | `/api/data-mappings/{mappingId}` | Draft Mapping ပြင်ဆင်ရန် |
+| POST | `/api/data-mappings/{mappingId}/validate` | Mapping Validation လုပ်ရန် |
+| POST | `/api/data-mappings/{mappingId}/provision` | New Table Provisioning စတင်ရန် |
+| POST | `/api/data-mappings/{mappingId}/imports` | Mapping ဖြင့် CSV Import စတင်ရန် |
+| GET | `/api/data-mappings/{mappingId}/versions` | Mapping Version များ ရယူရန် |
 
-### 12.3 Metadata Endpoints
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/api/rule-metadata/evaluation-levels` | Evaluation Level များ |
-| GET | `/api/rule-metadata/trigger-objects?level=Account` | Level အလိုက် Trigger Object များ |
-| GET | `/api/rule-metadata/trigger-objects/{objectId}/fields` | ခွင့်ပြုထားသော Field များ |
-| GET | `/api/conditions` | Existing Condition များ |
-| GET | `/api/conditions/{conditionId}/versions` | Condition Version များ |
-
-### 12.3A Core Banking Data Ingestion Endpoints
+#### 12.19.3 Data Object APIs
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/api/ingestion/accounts` | Account Data ကို AML Database သို့ Ingest လုပ်ရန် |
-| PUT | `/api/ingestion/accounts/{accountId}` | Account Data ကို Update/Upsert လုပ်ရန် |
-| POST | `/api/ingestion/transactions` | Transaction Data ကို Ingest လုပ်ရန် |
-| POST | `/api/ingestion/batches` | Core Banking မှ Batch Data ပေးပို့ရန် |
-| GET | `/api/ingestion/requests/{requestId}` | Ingestion Request Status ရယူရန် |
+| GET | `/api/data-objects` | Approved Data Object များ ရယူရန် |
+| GET | `/api/data-objects/{objectId}` | Data Object Detail ရယူရန် |
+| GET | `/api/data-objects/{objectId}/fields` | Approved Field များ ရယူရန် |
+| GET | `/api/data-objects/{objectId}/relationships` | Relationship များ ရယူရန် |
 
-**API Contract Requirements**
-
-- Core Banking Request တိုင်းတွင် `Idempotency-Key` သို့မဟုတ် သီးခြား Source Request ID ပါဝင်ရမည်။
-- API သည် Authentication/Authorization၊ Schema Validation နှင့် Business Validation ပြုလုပ်ရမည်။
-- Data Record နှင့် Outbox Event ကို တူညီသော Database Transaction အတွင်း Persist လုပ်ရမည်။
-- Commit အောင်မြင်ပြီးနောက် `202 Accepted` နှင့် `ingestionId` ကို ပြန်ပေးနိုင်သည်။
-- Duplicate Request ရောက်လာပါက တူညီသော Request ကို ထပ်မံ Insert မလုပ်ဘဲ ယခင် Result ကို ပြန်ပေးရမည်။
-- `202 Accepted` သည် Data Ingestion Commit အောင်မြင်ခြင်းကို ဆိုလိုပြီး Rule Evaluation ပြီးဆုံးခြင်းကို မဆိုလိုပါ။
-
-Request Example:
-
-```json
-{
-  "sourceSystem": "CORE_BANKING",
-  "sourceRequestId": "CBS-REQ-000123",
-  "account": {
-    "accountId": "ACC-10001",
-    "customerId": "CUS-001",
-    "status": "Active",
-    "currency": "MMK"
-  },
-  "correlationId": "corr-12345"
-}
-```
-
-Response Example:
-
-```json
-{
-  "ingestionId": "ING-000123",
-  "status": "Accepted",
-  "dataPersisted": true,
-  "eventQueued": true,
-  "ruleEvaluationStatus": "Pending",
-  "correlationId": "corr-12345"
-}
-```
-
-### 12.4 External Rule API Endpoints
+#### 12.19.4 Rule API Endpoints
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/api/external/rules/{ruleApiId}/evaluate` | External System မှ Rule Invoke လုပ်ရန် |
-| GET | `/api/external/rule-evaluations/{requestId}` | Asynchronous Evaluation Result ရယူရန် |
+| POST | `/api/rule-evaluations` | Rule API ID ဖြင့် Rule Evaluation လုပ်ရန် |
+| GET | `/api/rule-evaluations/{requestId}` | Asynchronous Evaluation Result ရယူရန် |
+| POST | `/api/rule-api-registrations` | External Rule API Registration ဖန်တီးရန် |
+| GET | `/api/rule-api-registrations/{ruleApiId}` | Rule API Registration Detail ရယူရန် |
 
-### 12.5 Rule Invocation Endpoint
+### 12.20 CSV Import API Request Examples
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| POST | `/api/rule-executions` | Rule ကို API မှတစ်ဆင့် Invoke လုပ်ရန် |
-| GET | `/api/rule-executions/{executionId}` | Execution Status/Result ရယူရန် |
-
-### 12.4 Create Rule Request
+#### 12.20.1 Create New Table
 
 ```json
 {
-  "ruleName": "High Risk Account Rule",
-  "description": "Evaluate active high-risk accounts",
-  "evaluationLevel": "Account"
-}
-```
-
-Response -
-
-```json
-{
-  "ruleId": "01JEXAMPLE8Y6T2K3M4N5P6Q7R8S",
-  "status": "Draft",
-  "version": 1
-}
-```
-
-### 12.5 Trigger Configuration Request
-
-```json
-{
-  "evaluationLevel": "Account",
-  "triggerObjectId": "ACCOUNT_OBJECT",
-  "executionMode": "RealTime",
-  "operations": [
-    "INSERT",
-    "UPDATE",
-    "DELETE"
-  ],
-  "filter": {
-    "operator": "AND",
-    "conditions": [
+  "sourceFormat": "CSV",
+  "targetMode": "CreateNewTable",
+  "targetDefinition": {
+    "objectName": "ExternalAccounts",
+    "description": "External Account Data",
+    "primaryKey": [
+      "ExternalAccountId"
+    ],
+    "columns": [
       {
-        "fieldId": "ACCOUNT_STATUS",
-        "operator": "EQUALS",
-        "value": "Active",
-        "valueType": "String"
+        "name": "ExternalAccountId",
+        "dataType": "String",
+        "maxLength": 50,
+        "nullable": false
+      },
+      {
+        "name": "CustomerReference",
+        "dataType": "String",
+        "maxLength": 50,
+        "nullable": false
+      },
+      {
+        "name": "Status",
+        "dataType": "String",
+        "maxLength": 20,
+        "nullable": false
+      },
+      {
+        "name": "OpenedAt",
+        "dataType": "Date",
+        "nullable": true
       }
     ]
-  }
-}
-```
-
-`operations` သည် Multi-Select Array ဖြစ်ပြီး `INSERT`, `UPDATE`, `DELETE` ထဲမှ တစ်မျိုး သို့မဟုတ် အများအပြား ပါဝင်နိုင်သည်။ ဤ Rule အတွက် Operation အားလုံးသည် Condition Definition တစ်ခုတည်းနှင့် Action Configuration တစ်ခုတည်းကို အသုံးပြုမည်။ Operation တစ်မျိုးစီအတွက် Trigger Configuration ကို Rule သီးခြားဖန်တီးရန် မလိုအပ်ပါ။
-
-`triggerObjectId` နှင့် `fieldId` တို့သည် Metadata Catalog မှ ထုတ်ပေးထားသော Identifier များသာ ဖြစ်ရမည်။ API သည် Physical Table Name သို့မဟုတ် SQL ကို လက်မခံရပါ။
-
-### 12.6 Action Configuration Request
-
-```json
-{
-  "score": 25,
-  "alertAction": "Open",
-  "alertMessage": "Account requires AML review.",
-  "caseAction": "ManualOpen"
-}
-```
-
-Score Range ကို Server-side Configuration ဖြင့် Validate လုပ်ရမည်။
-
-### 12.7 Rule Invocation Request
-
-```json
-{
-  "ruleId": "01JEXAMPLE8Y6T2K3M4N5P6Q7R8S",
-  "ruleVersion": 3,
-  "evaluationLevel": "Account",
-  "target": {
-    "accountId": "ACC-10001"
   },
-  "idempotencyKey": "manual-check-20261207-0001",
-  "correlationId": "corr-12345"
+  "mapping": [
+    {
+      "sourceColumn": "ExternalAccountNo",
+      "targetColumn": "ExternalAccountId"
+    },
+    {
+      "sourceColumn": "CustomerRef",
+      "targetColumn": "CustomerReference"
+    },
+    {
+      "sourceColumn": "AccountStatus",
+      "targetColumn": "Status"
+    },
+    {
+      "sourceColumn": "OpenDate",
+      "targetColumn": "OpenedAt"
+    }
+  ],
+  "evaluationMode": "ImportOnly",
+  "validationPolicy": "RejectEntireFile",
+  "idempotencyKey": "IMPORT-EXT-ACCOUNT-001"
 }
 ```
 
-`ruleVersion` မပေးထားပါက API Policy အရ လက်ရှိ Published Version ကို Resolve လုပ်နိုင်သည်။ Audit နှင့် Reproducibility အတွက် Resolved Version ကို Execution Record တွင် မဖြစ်မနေ သိမ်းဆည်းရမည်။
+ဤ Request တွင် Physical Database Schema/Table Name ကို User က တိုက်ရိုက် မသတ်မှတ်ရပါ။ Backend က Managed Schema နှင့် Table Naming Policy အတိုင်း Physical Table Name ကို သတ်မှတ်ပေးရမည်။
 
----
+#### 12.20.2 Import to Existing Table
+
+```json
+{
+  "sourceFormat": "CSV",
+  "targetMode": "ExistingTable",
+  "targetObjectId": "OBJ-EXT-ACCOUNT-001",
+  "mappingId": "MAP-EXT-ACCOUNT-001",
+  "importMode": "Upsert",
+  "matchKey": [
+    "ExternalAccountId"
+  ],
+  "updateColumns": [
+    "CustomerReference",
+    "Status"
+  ],
+  "blankValuePolicy": "IgnoreBlank",
+  "duplicateKeyPolicy": "RejectDuplicates",
+  "evaluationMode": "EvaluateAsRealTime",
+  "validationPolicy": "ImportValidRows",
+  "idempotencyKey": "IMPORT-EXT-ACCOUNT-002"
+}
+```
+
+ဤ Request တွင် Target Table ကို Physical Table Name ဖြင့် မရွေးချယ်ဘဲ Approved `targetObjectId` ဖြင့် Resolve လုပ်ရမည်။
+
+### 12.21 Import Error Handling
+
+Import Process တွင် ဖြစ်ပေါ်လာနိုင်သော Error များကို သီးခြား Error Code များဖြင့် ခွဲခြားသတ်မှတ်ရမည်။
+
+| Error Code | Description |
+|---|---|
+| IMP-001 | Invalid File Format |
+| IMP-002 | File Size Exceeded |
+| IMP-003 | Invalid CSV Header |
+| IMP-004 | Duplicate CSV Header |
+| IMP-005 | Invalid Data Type |
+| IMP-006 | Required Field Missing |
+| IMP-007 | Primary Key Missing |
+| IMP-008 | Duplicate Key |
+| IMP-009 | Target Table Not Found |
+| IMP-010 | Target Table Not Approved |
+| IMP-011 | Column Mapping Failed |
+| IMP-012 | Schema Validation Failed |
+| IMP-013 | Table Provisioning Failed |
+| IMP-014 | Relationship Validation Failed |
+| IMP-015 | Database Constraint Violation |
+| IMP-016 | Concurrent Import Conflict |
+| IMP-017 | Import Transaction Failed |
+| IMP-018 | Idempotency Conflict |
+| IMP-019 | Import Cancelled |
+| IMP-020 | Permission Denied |
+
+Error Report တွင် အောက်ပါအချက်များ ပါဝင်ရမည်။
+
+- Import Job ID
+- CSV Row Number
+- Source Column
+- Target Column
+- Error Code
+- Error Description
+- Error Type
+- Retryable/Non-Retryable
+
+Sensitive Data များကို Error Log ထဲတွင် မလိုအပ်ဘဲ မသိမ်းဆည်းရပါ။
+
+### 12.22 Security and Access Control
+
+External Data Import နှင့် Mapping Process တစ်ခုလုံးတွင် Security Boundary ကို ထိန်းသိမ်းရမည်။
+
+#### 12.22.1 Database Security
+
+1. Managed Schema အောက်တွင်သာ Dynamic Table ဖန်တီးရန်။
+2. User ကို External Database Connection တိုက်ရိုက် သတ်မှတ်ခွင့်မပြုရန်။
+3. Arbitrary SQL/DDL Execute လုပ်ခွင့်မပြုရန်။
+4. Table Provisioning ကို Server-side Service မှသာ ဆောင်ရွက်ရန်။
+5. Metadata Catalog မှ Approved Object/Column များကိုသာ Runtime တွင် အသုံးပြုရန်။
+6. Parameterized Query ကို အသုံးပြုရန်။
+7. Physical Table/Column Name များကို Server-side Metadata မှ Resolve လုပ်ရန်။
+
+#### 12.22.2 CSV File Security
+
+- Upload File များကို Malware/Virus Scan ပြုလုပ်ရန်။
+- File Extension နှင့် MIME Type ကို စစ်ဆေးရန်။
+- Temporary Storage တွင် Encryption ဖြင့် သိမ်းဆည်းရန်။
+- File Access ကို Permission ဖြင့် ကန့်သတ်ရန်။
+- Retention Policy ပြည့်ပါက Temporary File များကို ဖယ်ရှားရန်။
+- CSV Formula Injection အန္တရာယ်ကို ကာကွယ်ရန်။
+- Error Report တွင် Sensitive Data များကို Mask လုပ်ရန်။
+
+#### 12.22.3 User Permission
+
+| Permission | Description |
+|---|---|
+| Import.Upload | CSV Upload လုပ်ခွင့် |
+| Import.CreateTable | New Managed Table ဖန်တီးရန် Request လုပ်ခွင့် |
+| Import.UseExistingTable | ရှိပြီးသား Managed Table ကို အသုံးပြုခွင့် |
+| Import.ConfigureMapping | Mapping Definition ပြင်ဆင်ခွင့် |
+| Import.Confirm | Import ကို အတည်ပြုခွင့် |
+| Import.Cancel | Import Job Cancel လုပ်ခွင့် |
+| Import.ViewResult | Import Summary/Error Report ကြည့်ခွင့် |
+| Import.ApproveMetadata | Metadata Approval လုပ်ခွင့် |
+| Import.ManageSchema | Schema Change ကို စီမံခန့်ခွဲခွင့် |
+
+Create Table၊ Import Confirm နှင့် Metadata Approval တို့အတွက် Role Separation ထားရှိနိုင်ရမည်။
+
+### 12.23 Audit and Monitoring
+
+အောက်ပါလုပ်ဆောင်ချက်များကို Audit Log တွင် မှတ်တမ်းတင်ရမည်။
+
+- CSV Upload
+- Mapping Create/Update
+- Mapping Version Change
+- Target Mode Selection
+- Schema Definition Change
+- Table Provisioning
+- Import Mode Selection
+- Import Confirmation
+- Import Execution
+- Insert/Update/Reject Result
+- Import Retry/Cancel
+- Metadata Approval
+- Rule API Invocation
+- API Authentication Failure
+
+Audit Record တွင် အနည်းဆုံး အောက်ပါအချက်များ ပါဝင်ရမည်။
+
+| Field | Description |
+|---|---|
+| AuditId | Audit Unique ID |
+| UserId | လုပ်ဆောင်သူ |
+| Action | လုပ်ဆောင်ချက် |
+| TargetObjectId | သက်ဆိုင်ရာ Data Object |
+| ImportJobId | Import Job |
+| CorrelationId | Request Trace ID |
+| Timestamp | လုပ်ဆောင်သည့်အချိန် |
+| Result | Success/Failed |
+| Client/System | လုပ်ဆောင်သည့် Source |
+| Details | သက်ဆိုင်ရာ Metadata |
+
+Monitoring တွင် အောက်ပါ Metric များကို စောင့်ကြည့်ရမည်။
+
+- Import Job Count
+- Import Success/Failure Rate
+- Total Imported Rows
+- Rejected Row Count
+- Average Import Duration
+- Provisioning Failure Count
+- Outbox Pending Event Count
+- RabbitMQ Publish Failure Count
+- Rule Evaluation Failure Count
+
+### 12.24 Operational and Recovery Requirements
+
+- Import Job တစ်ခုစီတွင် Unique Job ID နှင့် Idempotency Key ရှိရမည်။
+- Large CSV File များကို Streaming/Chunk Processing ဖြင့် ဆောင်ရွက်ရန်။
+- Batch တစ်ခုစီတွင် Transaction Boundary ရှိရမည်။
+- Batch Retry လုပ်ရာတွင် Duplicate Data/Event မဖြစ်စေရန်။
+- Table Provisioning Failure ဖြစ်ပါက Partial Table/Metadata များကို Cleanup သို့မဟုတ် Recovery လုပ်နိုင်ရမည်။
+- Database Failure ဖြစ်ပါက Transaction Rollback လုပ်ရမည်။
+- RabbitMQ Failure ဖြစ်ပါက Outbox Event များကို Pending အဖြစ် ထားရှိပြီး Retry လုပ်ရမည်။
+- Import Job Cancel လုပ်ပါက လက်ရှိလုပ်ဆောင်နေသော Batch ကို Safe Boundary တွင် ရပ်တန့်ရမည်။
+- Import Result နှင့် Error Report များကို Job အလိုက် ပြန်လည်ရယူနိုင်ရမည်။
+- Completed Batch များကို Retry လုပ်သည့်အခါ ထပ်မံ Execute မဖြစ်စေရန် Batch Checkpoint ထားရှိရမည်။
+
+### 12.25 Key Design Decisions
+
+ဤ Section အတွက် အောက်ပါ Design Decision များကို အတည်ပြုထားရမည်။
+
+| No. | Design Area | Decision |
+|---|---|---|
+| 1 | CSV Upload | CSV Upload ပြီးနောက် Preview ပြသရမည်။ |
+| 2 | Target Mode | Create New Table နှင့် Import to Existing Table နှစ်မျိုး ပံ့ပိုးရမည်။ |
+| 3 | Auto Table Creation | User Confirmation နှင့် Schema Validation ပြီးမှ Server-side Provisioner က Table ဖန်တီးရမည်။ |
+| 4 | Table Location | Managed Schema အောက်တွင်သာ Table ဖန်တီးရမည်။ |
+| 5 | Existing Table | Approved Managed Table များကိုသာ ရွေးချယ်နိုင်ရမည်။ |
+| 6 | Import Mode | Insert Only၊ Update Only နှင့် Upsert ပံ့ပိုးရမည်။ |
+| 7 | Primary Key | Stable Primary Key/Unique Key မဖြစ်မနေ သတ်မှတ်ရမည်။ |
+| 8 | Duplicate Key | CSV Duplicate Key နှင့် Database Unique Constraint ကို စစ်ဆေးရမည်။ |
+| 9 | NULL Handling | Blank၊ NULL၊ Default Value နှင့် Missing Column Policy သတ်မှတ်ရမည်။ |
+| 10 | Update Columns | Update လုပ်ခွင့်ရှိသော Column များကို သီးခြားသတ်မှတ်ရမည်။ |
+| 11 | Dry Run | Import မလုပ်မီ Preview/Dry Run ပံ့ပိုးရမည်။ |
+| 12 | Staging | CSV Data ကို Staging မှတစ်ဆင့် Validate လုပ်ရမည်။ |
+| 13 | Batch Processing | Configurable Batch နှင့် Transaction Boundary အသုံးပြုရမည်။ |
+| 14 | Idempotency | Retry နှင့် Duplicate Request များကို ကာကွယ်ရမည်။ |
+| 15 | Concurrency | Concurrent Import Conflict များကို ထိန်းချုပ်ရမည်။ |
+| 16 | Outbox | Target Data နှင့် Outbox Event ကို တူညီသော Transaction အတွင်း Commit လုပ်ရမည်။ |
+| 17 | Event Snapshot | INSERT After၊ UPDATE Before/After၊ DELETE Before Snapshot အသုံးပြုရမည်။ |
+| 18 | Evaluation Mode | Real-Time၊ HistoricalBatchReview နှင့် ImportOnly ပံ့ပိုးရမည်။ |
+| 19 | Metadata | New Table ကို Register/Validate/Approve ပြီးမှ Rule Builder တွင် ပြသရမည်။ |
+| 20 | Versioning | Mapping နှင့် Schema Version များကို ထိန်းသိမ်းရမည်။ |
+| 21 | Rule API | Stable Rule API ID နှင့် Authenticated API ပံ့ပိုးရမည်။ |
+| 22 | Security | Managed Schema၊ Metadata Whitelist နှင့် Parameterized Query အသုံးပြုရမည်။ |
+| 23 | Audit | Import၊ Mapping၊ Provisioning နှင့် API Action များကို Audit လုပ်ရမည်။ |
+| 24 | Recovery | Retry၊ Rollback၊ Checkpoint နှင့် Recovery Process ရှိရမည်။ |
+
+### 12.26 Final Summary
+
+External Data Import, Mapping and Rule API Integration Module သည် AML System ထဲသို့ External Data များကို လုံခြုံစွာ ထည့်သွင်းပြီး Rule Engine မှ အသုံးပြုနိုင်ရန် တာဝန်ယူရမည်။
+
+CSV Import အတွက် အဓိက Flow နှစ်မျိုးရှိသည်။
+
+**1. Create New Table**
+
+- CSV Upload လုပ်မည်။
+- CSV Preview ကြည့်မည်။
+- Create New Table ကို ရွေးချယ်မည်။
+- Table Schema နှင့် Column Mapping သတ်မှတ်မည်။
+- Validation နှင့် User Confirmation ပြုလုပ်မည်။
+- Server-side Table Provisioner က Managed Schema အောက်တွင် Table အသစ် Auto Create လုပ်မည်။
+- CSV Data များကို Import လုပ်မည်။
+- Metadata Registration, Validation နှင့် Approval ပြုလုပ်မည်။
+- Approval ပြီးမှ Rule Builder တွင် အသုံးပြုနိုင်မည်။
+
+**2. Import to Existing Table**
+
+- CSV Upload လုပ်မည်။
+- CSV Preview ကြည့်မည်။
+- Existing Table ကို ရွေးချယ်မည်။
+- CSV Column များကို ရှိပြီးသား Table Column များနှင့် Mapping လုပ်မည်။
+- Primary Key/Unique Key သတ်မှတ်မည်။
+- Insert Only၊ Update Only သို့မဟုတ် Upsert ကို ရွေးချယ်မည်။
+- Validation နှင့် Dry Run ပြုလုပ်မည်။
+- User Confirmation ပြီးမှ Data Import လုပ်မည်။
+- Data Change များကို သတ်မှတ်ထားသော Evaluation Mode အတိုင်း Outbox မှတစ်ဆင့် Rule Engine သို့ ပို့မည်။
+
+**အဓိကဆုံးဖြတ်ချက်**
+
+CSV Import လုပ်တိုင်း Table အသစ်ဖန်တီးရန် မလိုအပ်ပါ။
+
+- Table မရှိသေးပါက `Create New Table` ကို ရွေးချယ်ပြီး Auto Create လုပ်နိုင်သည်။
+- Table ရှိပြီးသားဖြစ်ပါက `Import to Existing Table` ကို ရွေးချယ်ပြီး ထို Table ထဲသို့သာ Data Import လုပ်ရမည်။
+- Existing Table ထဲသို့ Import လုပ်ရာတွင် Primary Key/Unique Key နှင့် Import Mode အပေါ်မူတည်၍ Insert၊ Update သို့မဟုတ် Upsert လုပ်ဆောင်ရမည်။
+- Upsert သည် CSV ထဲတွင် မပါသော Record များကို အလိုအလျောက် Delete လုပ်ခြင်း မဟုတ်ပါ။
+- Table Provisioning၊ Data Import၊ Metadata Approval နှင့် Rule Execution တို့ကို သီးခြား Lifecycle များအဖြစ် ထိန်းသိမ်းရမည်။
+- Target Data နှင့် Outbox Event များကို တူညီသော Database Transaction အတွင်း Commit လုပ်ရမည်။
+
+ဤ Design သည် CSV Import ကိုသာမက နောင်တွင် API Import၊ External System Integration နှင့် အခြား Data Source များ ထပ်မံချိတ်ဆက်ရာတွင်လည်း တိုးချဲ့အသုံးပြုနိုင်သော Architecture ဖြစ်စေရန် ရည်ရွယ်သည်။
+
 
 ## 13. Rule Validation Matrix
 
